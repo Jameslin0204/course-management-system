@@ -1,0 +1,6 @@
+{
+  "name": "北護智慧課程預選與規劃系統",
+  "description": "國立臺北護理健康大學 115學年度第1學期智慧課程搜尋、即時衝堂與擋修檢核、週課表預排及模擬同步選課原型系統。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
