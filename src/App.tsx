@@ -98,11 +98,6 @@ export default function App() {
     setFilters(DEFAULT_FILTERS);
   };
 
-  const handleRoleChange = (nextRole: RoleMode) => {
-    setRoleMode(nextRole);
-    setAlertMessage(null);
-  };
-
   const handleAddCourse = (course: Course) => {
     if (!isLoggedIn) {
       setLoginTargetRole('student');
@@ -148,18 +143,41 @@ export default function App() {
     }
 
     // 3. 正常加入或候補加入
+    const nextCredits = totalCredits + course.credits;
     setScheduledIds((prev) => [...prev, course.id]);
     if (course.schedule.some((s) => s.day === 6)) {
       setShowSaturday(true);
     }
 
-    if (elig.quotaStatus === 'full') {
+    if (nextCredits > studentProfile.maxCredits) {
+      setAlertMessage({
+        type: 'error',
+        title: `學分上限警示：已達 ${nextCredits} 學分（超過上限 ${studentProfile.maxCredits} 學分）`,
+        detail: `加入「${course.code} ${course.name}」後，已超出每學期最高 ${studentProfile.maxCredits} 學分限制 ${
+          nextCredits - studentProfile.maxCredits
+        } 學分，請移除部分課程或依教務規定申請超修。`,
+      });
+    } else if (elig.quotaStatus === 'full') {
       setAlertMessage({
         type: 'warning',
         title: `已加入候補預排：「${course.code} ${course.name}」`,
         detail: `該課程目前名額已滿，已列為模擬候補順位第 ${
           course.waitlistCount + 1
         } 位，可於「一鍵同步選課」時一併登記。`,
+      });
+    } else if (nextCredits === studentProfile.maxCredits) {
+      setAlertMessage({
+        type: 'info',
+        title: `已達修課學分上限（${studentProfile.maxCredits} 學分）`,
+        detail: `加入「${course.code} ${course.name}」後，本學期預排總學分已達 ${studentProfile.maxCredits} 學分上限。`,
+      });
+    } else if (nextCredits < studentProfile.minCredits) {
+      setAlertMessage({
+        type: 'warning',
+        title: `學分下限提醒：目前 ${nextCredits} 學分（低於下限 ${studentProfile.minCredits} 學分）`,
+        detail: `尚須至少再排 ${
+          studentProfile.minCredits - nextCredits
+        } 學分，始符合每學期最低應修 ${studentProfile.minCredits} 學分規定。`,
       });
     } else {
       setAlertMessage(null);
@@ -169,14 +187,18 @@ export default function App() {
   const handleConfirmPrereqDraft = () => {
     if (!prereqDraftConfirmCourse) return;
     const target = prereqDraftConfirmCourse;
+    const nextCredits = totalCredits + target.credits;
     setScheduledIds((prev) => [...prev, target.id]);
     if (target.schedule.some((s) => s.day === 6)) {
       setShowSaturday(true);
     }
     setAlertMessage({
-      type: 'warning',
+      type: nextCredits > studentProfile.maxCredits ? 'error' : 'warning',
       title: `已暫存至待確認草稿：「${target.code} ${target.name}」`,
-      detail: '此課程因先修條件未達（擋修警示），執行「一鍵同步選課」時將會被攔截並歸類於待確認清單。',
+      detail:
+        nextCredits > studentProfile.maxCredits
+          ? `此課程因先修未達（擋修警示）將於同步時被攔截，且加入後總學分達 ${nextCredits} 學分（超過上限 ${studentProfile.maxCredits} 學分）。`
+          : '此課程因先修條件未達（擋修警示），執行「一鍵同步選課」時將會被攔截並歸類於待確認清單。',
     });
     setPrereqDraftConfirmCourse(null);
   };
@@ -187,8 +209,28 @@ export default function App() {
       setIsLoginOpen(true);
       return;
     }
+    const removed = courses.find((c) => c.id === courseId);
+    const nextCredits = Math.max(0, totalCredits - (removed?.credits ?? 0));
     setScheduledIds((prev) => prev.filter((id) => id !== courseId));
-    setAlertMessage(null);
+    if (nextCredits > studentProfile.maxCredits) {
+      setAlertMessage({
+        type: 'error',
+        title: `學分上限警示：目前仍為 ${nextCredits} 學分（超過上限 ${studentProfile.maxCredits} 學分）`,
+        detail: `仍超出每學期 ${studentProfile.maxCredits} 學分上限 ${
+          nextCredits - studentProfile.maxCredits
+        } 學分，建議再行調整。`,
+      });
+    } else if (nextCredits < studentProfile.minCredits) {
+      setAlertMessage({
+        type: 'warning',
+        title: `學分下限提醒：目前 ${nextCredits} 學分（低於下限 ${studentProfile.minCredits} 學分）`,
+        detail: `低於每學期最低應修 ${studentProfile.minCredits} 學分規定，請再加選至少 ${
+          studentProfile.minCredits - nextCredits
+        } 學分。`,
+      });
+    } else {
+      setAlertMessage(null);
+    }
   };
 
   const handleClearAllConfirmed = () => {
@@ -242,7 +284,6 @@ export default function App() {
         totalCredits={totalCredits}
         scheduledCount={scheduledCourses.length}
         roleMode={roleMode}
-        onRoleChange={handleRoleChange}
         isLoggedIn={isLoggedIn}
         studentProfile={studentProfile}
         onOpenLogin={() => {
@@ -251,6 +292,7 @@ export default function App() {
         }}
         onLogout={() => {
           setIsLoggedIn(false);
+          setRoleMode('student');
           setAlertMessage(null);
         }}
         onOpenPortfolio={() => setIsPortfolioOpen(true)}
@@ -258,7 +300,20 @@ export default function App() {
       />
 
       <main className="no-print flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {roleMode === 'student' ? (
+        {isLoggedIn && roleMode === 'admin' ? (
+          <AdminWorkspace
+            courses={courses}
+            isLoggedIn={isLoggedIn}
+            onOpenLogin={() => {
+              setLoginTargetRole('admin');
+              setIsLoginOpen(true);
+            }}
+            onAddCourse={handleAdminAddCourse}
+            onUpdateCourse={handleAdminUpdateCourse}
+            onRequestDeleteCourse={(c) => setCourseToDelete(c)}
+            onBatchImportCourses={handleBatchImportCourses}
+          />
+        ) : (
           <StudentWorkspace
             courses={courses}
             filteredCourses={filteredCourses}
@@ -276,19 +331,6 @@ export default function App() {
             onOpenSyllabus={(c) => setSyllabusCourse(c)}
             alertMessage={alertMessage}
             onDismissAlert={() => setAlertMessage(null)}
-          />
-        ) : (
-          <AdminWorkspace
-            courses={courses}
-            isLoggedIn={isLoggedIn}
-            onOpenLogin={() => {
-              setLoginTargetRole('admin');
-              setIsLoginOpen(true);
-            }}
-            onAddCourse={handleAdminAddCourse}
-            onUpdateCourse={handleAdminUpdateCourse}
-            onRequestDeleteCourse={(c) => setCourseToDelete(c)}
-            onBatchImportCourses={handleBatchImportCourses}
           />
         )}
       </main>

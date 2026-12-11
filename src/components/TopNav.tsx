@@ -18,7 +18,6 @@ interface TopNavProps {
   totalCredits: number;
   scheduledCount: number;
   roleMode: RoleMode;
-  onRoleChange: (role: RoleMode) => void;
   isLoggedIn: boolean;
   studentProfile: StudentProfile;
   onOpenLogin: () => void;
@@ -33,7 +32,6 @@ export const TopNav: React.FC<TopNavProps> = ({
   totalCredits,
   scheduledCount,
   roleMode,
-  onRoleChange,
   isLoggedIn,
   studentProfile,
   onOpenLogin,
@@ -75,11 +73,19 @@ export const TopNav: React.FC<TopNavProps> = ({
 
             <div className="flex items-center gap-2 text-sm whitespace-nowrap">
               <span className="text-slate-300">已排學分</span>
-              <span className="font-mono tabular-nums text-base font-semibold text-white">
+              <span
+                className={`font-mono tabular-nums text-base font-semibold ${
+                  totalCredits > studentProfile.maxCredits
+                    ? 'text-red-300'
+                    : totalCredits < studentProfile.minCredits
+                    ? 'text-amber-300'
+                    : 'text-white'
+                }`}
+              >
                 {totalCredits}
               </span>
-              <span className="text-slate-300 text-xs">
-                學分（{scheduledCount} 門）
+              <span className="text-slate-300 text-xs tabular-nums">
+                學分（{scheduledCount} 門 · 限制 {studentProfile.minCredits}–{studentProfile.maxCredits}）
               </span>
             </div>
           </div>
@@ -109,8 +115,19 @@ export const TopNav: React.FC<TopNavProps> = ({
             <option value="114學年度 第2學期（歷史參考）">114學年度 第2學期（歷史參考）</option>
           </select>
           <div className="text-slate-200 whitespace-nowrap tabular-nums">
-            已排 <strong className="font-mono text-white text-sm">{totalCredits}</strong> 學分 ·{' '}
-            {scheduledCount} 門
+            已排{' '}
+            <strong
+              className={`font-mono text-sm ${
+                totalCredits > studentProfile.maxCredits
+                  ? 'text-red-300'
+                  : totalCredits < studentProfile.minCredits
+                  ? 'text-amber-300'
+                  : 'text-white'
+              }`}
+            >
+              {totalCredits}
+            </strong>{' '}
+            / {studentProfile.minCredits}–{studentProfile.maxCredits} 學分 · {scheduledCount} 門
           </div>
         </div>
       </header>
@@ -160,14 +177,14 @@ export const TopNav: React.FC<TopNavProps> = ({
                   className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-600 cursor-pointer whitespace-nowrap"
                 >
                   <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>登出測試訪客狀態</span>
+                  <span>登出帳號</span>
                 </button>
               </>
             ) : (
               <div className="flex flex-wrap items-center gap-3">
                 <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
                   <UserX className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>目前為未登入訪客狀態（僅可瀏覽課程，加入預排與課程管理須先登入）</span>
+                  <span>目前為未登入訪客狀態（僅可瀏覽課程，預排選課與課程管理須先登入對應帳號）</span>
                 </span>
                 <button
                   type="button"
@@ -181,41 +198,16 @@ export const TopNav: React.FC<TopNavProps> = ({
             )}
           </div>
 
-          {/* 角色視角切換 + 原型安全性說明 */}
+          {/* 權限狀態與原型安全性說明（一般學生登入後不顯示課程管理者切換介面） */}
           <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3">
             <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
               <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-              <span>此切換僅為前端原型示範，實際權限控管將於後端實作</span>
+              <span>
+                {isLoggedIn && roleMode === 'admin'
+                  ? '目前為課程管理者視角（原型示範，實際權限控管將於後端實作）'
+                  : '前端原型示範 · 實際權限控管將於後端實作'}
+              </span>
             </span>
-
-            <div
-              className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-md shrink-0"
-              role="group"
-              aria-label="模擬角色模式切換"
-            >
-              <button
-                type="button"
-                onClick={() => onRoleChange('student')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                  roleMode === 'student'
-                    ? 'bg-[#0F294A] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                一般學生
-              </button>
-              <button
-                type="button"
-                onClick={() => onRoleChange('admin')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                  roleMode === 'admin'
-                    ? 'bg-[#0F294A] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                課程管理者
-              </button>
-            </div>
           </div>
         </div>
       </div>
