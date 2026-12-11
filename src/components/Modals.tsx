@@ -590,8 +590,13 @@ export const SyncResultModal: React.FC<SyncResultModalProps> = ({
                   <strong>{totalCredits}</strong> 學分（時段衝堂數：0 門）。
                 </p>
                 {totalCredits < studentProfile.minCredits && (
-                  <p className="text-amber-700 font-medium">
-                    提醒：目前總學分低於最低應修下限（{studentProfile.minCredits} 學分）。
+                  <p className="text-amber-700 font-semibold">
+                    學分下限提醒：目前總學分（{totalCredits} 學分）低於每學期最低應修下限（{studentProfile.minCredits} 學分）。
+                  </p>
+                )}
+                {totalCredits > studentProfile.maxCredits && (
+                  <p className="text-red-700 font-semibold">
+                    學分上限警示：目前總學分（{totalCredits} 學分）已超過每學期修課上限（{studentProfile.maxCredits} 學分），請調整課表或依規定申請超修。
                   </p>
                 )}
                 {blockedPrecheckCount > 0 && (
