@@ -116,22 +116,36 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
             </div>
             <p className="text-xs text-slate-600 mt-1 tabular-nums">
               已選 <strong className="font-semibold text-slate-900">{scheduledCourses.length}</strong> 門課程
-              <span className="hidden sm:inline">
-                <span className="mx-1.5 text-slate-300" aria-hidden="true">
-                  ·
-                </span>
-                學分上下限 {studentProfile.minCredits}–{studentProfile.maxCredits} 學分
+              <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                ·
               </span>
+              下限 {studentProfile.minCredits} / 上限 {studentProfile.maxCredits} 學分
             </p>
           </div>
 
-          <span className="sm:hidden px-2.5 py-1 bg-blue-50 text-[#0F294A] border border-blue-200 rounded text-xs font-bold tabular-nums">
+          <span
+            className={`sm:hidden px-2.5 py-1 border rounded text-xs font-bold tabular-nums ${
+              totalCredits > studentProfile.maxCredits
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : totalCredits < studentProfile.minCredits
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-blue-50 text-[#0F294A] border-blue-200'
+            }`}
+          >
             共 {totalCredits} 學分
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="hidden sm:inline-flex px-2.5 py-1.5 bg-blue-50 text-[#0F294A] border border-blue-200 rounded-md text-xs font-bold tabular-nums">
+          <span
+            className={`hidden sm:inline-flex px-2.5 py-1.5 border rounded-md text-xs font-bold tabular-nums ${
+              totalCredits > studentProfile.maxCredits
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : totalCredits < studentProfile.minCredits
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-blue-50 text-[#0F294A] border-blue-200'
+            }`}
+          >
             共 {totalCredits} 學分
           </span>
 
@@ -377,17 +391,57 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
       </div>
 
       {/* 預排購物車／已排課程明細清單 */}
-      <div className="px-3 sm:px-5 pb-5">
+      <div className="px-3 sm:px-5 pb-5 space-y-3">
+        {totalCredits < studentProfile.minCredits && (
+          <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <span className="font-bold">學分下限提醒（{studentProfile.minCredits} 學分）：</span>
+              <span>
+                目前預排 {totalCredits} 學分，低於每學期最低應修下限 {studentProfile.minCredits} 學分，尚須至少再排{' '}
+                <strong className="font-mono tabular-nums">
+                  {studentProfile.minCredits - totalCredits}
+                </strong>{' '}
+                學分。
+              </span>
+            </div>
+          </div>
+        )}
+
+        {totalCredits > studentProfile.maxCredits && (
+          <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-900 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <span className="font-bold">學分上限警示（{studentProfile.maxCredits} 學分）：</span>
+              <span>
+                目前預排 {totalCredits} 學分，已超出每學期最高修課上限 {studentProfile.maxCredits} 學分（超出{' '}
+                <strong className="font-mono tabular-nums">
+                  {totalCredits - studentProfile.maxCredits}
+                </strong>{' '}
+                學分），請調整課程或依規定辦理超修。
+              </span>
+            </div>
+          </div>
+        )}
+
+        {totalCredits === studentProfile.maxCredits && (
+          <div className="p-3 rounded-lg border border-blue-200 bg-blue-50 text-[#0F294A] text-xs flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-[#0F294A] shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <span className="font-bold">已達學分上限（{studentProfile.maxCredits} 學分）：</span>
+              <span>目前預排總學分剛好達本學期修課上限 {studentProfile.maxCredits} 學分。</span>
+            </div>
+          </div>
+        )}
+
         <div className="border-t border-slate-200 pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h3 className="text-sm font-bold text-slate-900">
               預排課程明細清單（{scheduledCourses.length} 門）
             </h3>
-            {totalCredits < studentProfile.minCredits && scheduledCourses.length > 0 && (
-              <span className="text-xs font-medium text-amber-700">
-                提醒：目前低於最低學分下限（{studentProfile.minCredits} 學分）
-              </span>
-            )}
+            <span className="text-xs text-slate-500 tabular-nums">
+              已排 {totalCredits} / {studentProfile.minCredits}–{studentProfile.maxCredits} 學分
+            </span>
           </div>
 
           {scheduledCourses.length === 0 ? (
