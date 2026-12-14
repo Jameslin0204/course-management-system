@@ -3,11 +3,56 @@ import {
   CourseCategory,
   CourseEligibility,
   CourseTimeSlot,
+  CourseType,
   CsvImportReport,
   CsvRowError,
+  DivisionType,
   FilterState,
+  ProgramType,
   ScheduleConflict,
+  SpecialCourseFlag,
 } from '../types/course';
+
+export const DIVISIONS: DivisionType[] = [
+  '日間部',
+  '進修部日間班',
+  '進修部夜間班',
+  '專班',
+  '國際生',
+];
+
+export const PROGRAM_TYPES: ProgramType[] = [
+  '二專',
+  '二技',
+  '二技(三年)',
+  '四技',
+  '學士後多元專長',
+  '碩士班',
+  '博士班',
+  '學士後學位學程',
+  '學士後系',
+];
+
+export const GRADES: (1 | 2 | 3 | 4 | 5 | 6 | 7)[] = [1, 2, 3, 4, 5, 6, 7];
+
+export const COURSE_TYPES: CourseType[] = [
+  '通識必修(通識)',
+  '專業必修(系所)',
+  '通識選修(通識)',
+  '專業選修(系所)',
+];
+
+export const SPECIAL_COURSE_FLAGS: SpecialCourseFlag[] = [
+  '跨校',
+  '跨域課程',
+  '全英語授課',
+  'EMI全英語授課',
+  '同步遠距教學',
+  '非同步遠距教學',
+  '混合式遠距教學',
+  '遠距教學課程',
+  '遠距輔助課程',
+];
 
 export const DAY_LABELS: Record<number, string> = {
   1: '週一',
@@ -16,20 +61,45 @@ export const DAY_LABELS: Record<number, string> = {
   4: '週四',
   5: '週五',
   6: '週六',
+  7: '週日',
 };
 
 export const PERIOD_TIMES: Record<number, string> = {
-  1: '08:10–09:00',
-  2: '09:10–10:00',
-  3: '10:10–11:00',
-  4: '11:10–12:00',
-  5: '13:10–14:00',
-  6: '14:10–15:00',
-  7: '15:10–16:00',
-  8: '16:10–17:00',
-  9: '17:10–18:00',
-  10: '18:20–19:10',
+  1: '08:10~09:00',
+  2: '09:10~10:00',
+  3: '10:10~11:00',
+  4: '11:10~12:00',
+  5: '12:40~13:30',
+  6: '13:40~14:30',
+  7: '14:40~15:30',
+  8: '15:40~16:30',
+  9: '16:40~17:30',
+  10: '17:40~18:30',
+  11: '18:35~19:25',
+  12: '19:30~20:20',
+  13: '20:25~21:15',
+  14: '21:20~22:10',
 };
+
+export const ALL_PERIODS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+
+export function formatPeriodLabel(period: number): string {
+  const padded = String(period).padStart(2, '0');
+  const time = PERIOD_TIMES[period];
+  return time ? `節${padded}(${time})` : `節${padded}`;
+}
+
+export function deriveCategoryFromCourseType(courseType: CourseType): CourseCategory {
+  if (courseType.startsWith('通識')) return '通識';
+  if (courseType === '專業必修(系所)') return '必修';
+  return '選修';
+}
+
+export function deriveCourseTypeFromCategory(category: CourseCategory): CourseType {
+  if (category === '通識') return '通識選修(通識)';
+  if (category === '必修') return '專業必修(系所)';
+  return '專業選修(系所)';
+}
 
 /**
  * 淨化使用者輸入或匯入文字，移除潛在 HTML 標籤與危險字元，防範 XSS
@@ -144,6 +214,56 @@ export function matchesSearchAndFilters(
   scheduledCourses: Course[],
   studentDepartment: string
 ): boolean {
+  // 1. 部別
+  if (filters.division && course.division !== filters.division) {
+    return false;
+  }
+
+  // 2. 學制
+  if (filters.programType && course.programType !== filters.programType) {
+    return false;
+  }
+
+  // 3. 年級
+  if (filters.grade !== '' && course.grade !== filters.grade) {
+    return false;
+  }
+
+  // 4. 系所
+  if (filters.department && course.department !== filters.department) {
+    return false;
+  }
+
+  // 5. 課別
+  if (filters.courseType && course.courseType !== filters.courseType) {
+    return false;
+  }
+
+  // 6 & 7. 星期與節次
+  if (filters.day !== '' && filters.period !== '') {
+    const matchedSlot = course.schedule.some(
+      (slot) => slot.day === filters.day && slot.periods.includes(filters.period as number)
+    );
+    if (!matchedSlot) return false;
+  } else if (filters.day !== '') {
+    const matchedDay = course.schedule.some((slot) => slot.day === filters.day);
+    if (!matchedDay) return false;
+  } else if (filters.period !== '') {
+    const matchedPeriod = course.schedule.some((slot) =>
+      slot.periods.includes(filters.period as number)
+    );
+    if (!matchedPeriod) return false;
+  }
+
+  // 8. 特殊屬性（多選 AND）
+  if (filters.specialFlags.length > 0) {
+    const hasAllFlags = filters.specialFlags.every((flag) =>
+      course.specialFlags.includes(flag)
+    );
+    if (!hasAllFlags) return false;
+  }
+
+  // 快速篩選按鈕
   if (filters.generalOnly && course.category !== '通識') {
     return false;
   }
@@ -167,10 +287,10 @@ export function matchesSearchAndFilters(
     }
   }
 
+  // 9. 直接關鍵字搜尋：教師姓名、教師代碼、課程名稱、課程代碼、班級名稱、班級代碼、教室（支援「、」複合比對）
   const sanitizedKeyword = sanitizeText(filters.keyword);
   if (!sanitizedKeyword) return true;
 
-  // 支援以頓號「、」分隔多個關鍵字進行複合比對（AND 邏輯）
   const tokens = sanitizedKeyword
     .split(/[、]+/)
     .map((t) => t.trim().toLowerCase())
@@ -182,9 +302,15 @@ export function matchesSearchAndFilters(
     course.code,
     course.name,
     course.instructor,
-    course.department,
-    course.category,
+    course.instructorCode,
+    course.className,
+    course.classCode,
     course.room,
+    course.department,
+    course.division,
+    course.programType,
+    course.courseType,
+    course.specialFlags.join(' '),
     formatScheduleText(course.schedule),
   ]
     .join(' ')
@@ -193,7 +319,7 @@ export function matchesSearchAndFilters(
   return tokens.every((token) => searchableCorpus.includes(token));
 }
 
-const DAY_CHAR_TO_NUM: Record<string, 1 | 2 | 3 | 4 | 5 | 6> = {
+const DAY_CHAR_TO_NUM: Record<string, 1 | 2 | 3 | 4 | 5 | 6 | 7> = {
   '一': 1,
   '1': 1,
   '二': 2,
@@ -206,10 +332,12 @@ const DAY_CHAR_TO_NUM: Record<string, 1 | 2 | 3 | 4 | 5 | 6> = {
   '5': 5,
   '六': 6,
   '6': 6,
+  '日': 7,
+  '7': 7,
 };
 
 /**
- * 解析如「週三 第3-4節」或「3:3-4;5:1-2」的時間字串
+ * 解析如「週三 第3-4節」或「3:3-4;5:11-12」的時間字串（支援週一~週日與第1~14節）
  */
 export function parseScheduleString(raw: string): CourseTimeSlot[] | null {
   const cleaned = sanitizeText(raw);
@@ -221,8 +349,7 @@ export function parseScheduleString(raw: string): CourseTimeSlot[] | null {
   const slots: CourseTimeSlot[] = [];
 
   for (const seg of segments) {
-    // 支援格式：「週三 第3-4節」、「週一 1-2」、「3:3-4」、「週四 第5節」
-    const match = seg.match(/^(?:週|星期)?([一二三四五六1-6])\s*[:：]?\s*第?([\d,\-]+)節?$/);
+    const match = seg.match(/^(?:週|星期)?([一二三四五六日1-7])\s*[:：]?\s*第?([\d,\-]+)節?$/);
     if (!match) return null;
 
     const dayNum = DAY_CHAR_TO_NUM[match[1]];
@@ -240,7 +367,7 @@ export function parseScheduleString(raw: string): CourseTimeSlot[] | null {
           !Number.isInteger(start) ||
           !Number.isInteger(end) ||
           start < 1 ||
-          end > 10 ||
+          end > 14 ||
           start > end
         ) {
           return null;
@@ -250,7 +377,7 @@ export function parseScheduleString(raw: string): CourseTimeSlot[] | null {
         }
       } else {
         const p = Number(pt);
-        if (!Number.isInteger(p) || p < 1 || p > 10) return null;
+        if (!Number.isInteger(p) || p < 1 || p > 14) return null;
         periods.push(p);
       }
     }
@@ -408,7 +535,7 @@ export function parseAndValidateCsv(
       errors.push({
         row: rowNumber,
         rawCode: code,
-        message: `上課時間「${scheduleRaw}」格式錯誤（範例：週三 第3-4節 或 週一 第1-2節;週四 第5節）。`,
+        message: `上課時間「${scheduleRaw}」格式錯誤（範例：週三 第3-4節 或 週一 第1-2節;週四 第11-12節）。`,
       });
       continue;
     }
@@ -428,20 +555,31 @@ export function parseAndValidateCsv(
       continue;
     }
 
+    const category = categoryRaw as CourseCategory;
+    const hasNightSlot = parsedSchedule.some((s) => s.periods.some((p) => p >= 11));
+
     batchCodeSet.add(code);
     importedCourses.push({
       id: `imp-${Date.now()}-${i}`,
       code,
       name,
       credits,
+      division: hasNightSlot ? '進修部夜間班' : '日間部',
+      programType: '四技',
+      grade: 3,
       department,
-      category: categoryRaw as CourseCategory,
+      category,
+      courseType: deriveCourseTypeFromCategory(category),
       instructor,
+      instructorCode: `T${2000 + i}`,
+      className: `${department.slice(0, 2)}三甲`,
+      classCode: `${code.slice(0, 3)}3A`,
       schedule: parsedSchedule,
       room,
       capacity,
       enrolled: 0,
       waitlistCount: 0,
+      specialFlags: [],
       prerequisites: [],
       syllabus: {
         objectives: `透過批次匯入建立之「${name}」課程大綱，結合理論講授與實務操作，培養跨領域健康照護核心能力。`,
@@ -477,4 +615,4 @@ NUR322,安寧緩和護理專論,2,護理系,選修,陳思穎,週四 第7-8節,�
 GEN218,智慧醫療與倫理思辨,2,通識教育中心,通識,張文豪,週二 第5-6節,教學大樓 G204,60
 NUR323,學分錯誤測試課程,9,護理系,選修,林佳蓉,週五 第3-4節,親仁樓 B205,40
 BAD,名稱過短,2,護理系,選修,王大明,週九 第1-2節,親仁樓 B101,40
-GEN219,健康政策與高齡福祉,2,通識教育中心,通識,黃怡君,週五 第5-6節,學思樓 F302,55`;
+GEN219,健康政策與高齡福祉,2,通識教育中心,通識,黃怡君,週五 第11-12節,學思樓 F302,55`;

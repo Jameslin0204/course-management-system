@@ -14,15 +14,26 @@ import {
 } from 'lucide-react';
 import {
   Course,
-  CourseCategory,
+  CourseType,
   CsvImportReport,
+  DivisionType,
+  ProgramType,
+  SpecialCourseFlag,
 } from '../types/course';
 import {
+  ALL_PERIODS,
+  COURSE_TYPES,
   DAY_LABELS,
+  deriveCategoryFromCourseType,
+  DIVISIONS,
+  formatPeriodLabel,
   formatScheduleText,
+  GRADES,
   parseAndValidateCsv,
+  PROGRAM_TYPES,
   SAMPLE_CSV_WITH_ERRORS,
   sanitizeText,
+  SPECIAL_COURSE_FLAGS,
 } from '../utils/sanitize';
 
 interface AdminWorkspaceProps {
@@ -39,15 +50,22 @@ interface CourseFormState {
   code: string;
   name: string;
   credits: string;
+  division: DivisionType;
+  programType: ProgramType;
+  grade: number;
   department: string;
-  category: CourseCategory;
+  courseType: CourseType;
   instructor: string;
+  instructorCode: string;
+  className: string;
+  classCode: string;
   day: number;
   startPeriod: number;
   endPeriod: number;
   room: string;
   capacity: string;
   enrolled: string;
+  specialFlags: SpecialCourseFlag[];
   prereqCodes: string;
   objectives: string;
 }
@@ -56,15 +74,22 @@ const EMPTY_FORM: CourseFormState = {
   code: '',
   name: '',
   credits: '2',
+  division: '日間部',
+  programType: '四技',
+  grade: 3,
   department: '護理系',
-  category: '選修',
+  courseType: '專業選修(系所)',
   instructor: '',
+  instructorCode: '',
+  className: '',
+  classCode: '',
   day: 3,
   startPeriod: 5,
   endPeriod: 6,
   room: '',
   capacity: '50',
   enrolled: '0',
+  specialFlags: [],
   prereqCodes: '',
   objectives: '',
 };
@@ -124,15 +149,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       code: course.code,
       name: course.name,
       credits: String(course.credits),
+      division: course.division,
+      programType: course.programType,
+      grade: course.grade,
       department: course.department,
-      category: course.category,
+      courseType: course.courseType,
       instructor: course.instructor,
+      instructorCode: course.instructorCode,
+      className: course.className,
+      classCode: course.classCode,
       day: firstSlot.day,
       startPeriod: sortedPeriods[0] ?? 1,
       endPeriod: sortedPeriods[sortedPeriods.length - 1] ?? 2,
       room: course.room,
       capacity: String(course.capacity),
       enrolled: String(course.enrolled),
+      specialFlags: [...course.specialFlags],
       prereqCodes: course.prerequisites.map((p) => p.code).join(','),
       objectives: course.syllabus.objectives,
     });
@@ -151,6 +183,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     const name = sanitizeText(form.name);
     const department = sanitizeText(form.department);
     const instructor = sanitizeText(form.instructor);
+    const instructorCode = sanitizeText(form.instructorCode).toUpperCase() || 'T9001';
+    const className = sanitizeText(form.className) || `${department.slice(0, 2)}${form.grade}A`;
+    const classCode = sanitizeText(form.classCode).toUpperCase() || `${code.slice(0, 3)}${form.grade}A`;
     const room = sanitizeText(form.room);
     const objectives = sanitizeText(form.objectives);
     const credits = Number(form.credits);
@@ -215,14 +250,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       code,
       name,
       credits,
+      division: form.division,
+      programType: form.programType,
+      grade: form.grade as 1 | 2 | 3 | 4 | 5 | 6 | 7,
       department,
-      category: form.category,
+      category: deriveCategoryFromCourseType(form.courseType),
+      courseType: form.courseType,
       instructor,
-      schedule: [{ day: form.day as 1 | 2 | 3 | 4 | 5 | 6, periods }],
+      instructorCode,
+      className,
+      classCode,
+      schedule: [{ day: form.day as 1 | 2 | 3 | 4 | 5 | 6 | 7, periods }],
       room,
       capacity,
       enrolled,
       waitlistCount: editingCourse ? editingCourse.waitlistCount : 0,
+      specialFlags: form.specialFlags,
       prerequisites: parsedPrereqs,
       syllabus: editingCourse
         ? {
@@ -667,6 +710,58 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
+                    部別 *
+                  </label>
+                  <select
+                    value={form.division}
+                    onChange={(e) =>
+                      setForm({ ...form, division: e.target.value as DivisionType })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F294A]"
+                  >
+                    {DIVISIONS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    學制 *
+                  </label>
+                  <select
+                    value={form.programType}
+                    onChange={(e) =>
+                      setForm({ ...form, programType: e.target.value as ProgramType })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F294A]"
+                  >
+                    {PROGRAM_TYPES.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    年級 *
+                  </label>
+                  <select
+                    value={form.grade}
+                    onChange={(e) => setForm({ ...form, grade: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F294A]"
+                  >
+                    {GRADES.map((g) => (
+                      <option key={g} value={g}>
+                        {g}年級
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
                     開課系所 *
                   </label>
                   <input
@@ -679,31 +774,21 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    修課屬性 *
+                    課別 *
                   </label>
                   <select
-                    value={form.category}
+                    value={form.courseType}
                     onChange={(e) =>
-                      setForm({ ...form, category: e.target.value as CourseCategory })
+                      setForm({ ...form, courseType: e.target.value as CourseType })
                     }
                     className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F294A]"
                   >
-                    <option value="必修">必修</option>
-                    <option value="選修">選修</option>
-                    <option value="通識">通識</option>
+                    {COURSE_TYPES.map((ct) => (
+                      <option key={ct} value={ct}>
+                        {ct}
+                      </option>
+                    ))}
                   </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    授課教師 *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.instructor}
-                    onChange={(e) => setForm({ ...form, instructor: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-none focus:border-[#0F294A]"
-                  />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -718,6 +803,54 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-none focus:border-[#0F294A]"
                   />
                 </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    授課教師姓名 *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.instructor}
+                    onChange={(e) => setForm({ ...form, instructor: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-none focus:border-[#0F294A]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    教師代碼
+                  </label>
+                  <input
+                    type="text"
+                    value={form.instructorCode}
+                    onChange={(e) => setForm({ ...form, instructorCode: e.target.value })}
+                    placeholder="例：T1099"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono uppercase focus:outline-none focus:border-[#0F294A]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    班級名稱
+                  </label>
+                  <input
+                    type="text"
+                    value={form.className}
+                    onChange={(e) => setForm({ ...form, className: e.target.value })}
+                    placeholder="例：四護三A"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-none focus:border-[#0F294A]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    班級代碼
+                  </label>
+                  <input
+                    type="text"
+                    value={form.classCode}
+                    onChange={(e) => setForm({ ...form, classCode: e.target.value })}
+                    placeholder="例：NUR3A"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono uppercase focus:outline-none focus:border-[#0F294A]"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -730,7 +863,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     onChange={(e) => setForm({ ...form, day: Number(e.target.value) })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F294A]"
                   >
-                    {[1, 2, 3, 4, 5, 6].map((d) => (
+                    {[1, 2, 3, 4, 5, 6, 7].map((d) => (
                       <option key={d} value={d}>
                         {DAY_LABELS[d]}
                       </option>
@@ -746,11 +879,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     onChange={(e) =>
                       setForm({ ...form, startPeriod: Number(e.target.value) })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F294A]"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white font-mono focus:outline-none focus:border-[#0F294A]"
                   >
-                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((p) => (
+                    {ALL_PERIODS.map((p) => (
                       <option key={p} value={p}>
-                        第 {p} 節
+                        {formatPeriodLabel(p)}
                       </option>
                     ))}
                   </select>
@@ -764,14 +897,46 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     onChange={(e) =>
                       setForm({ ...form, endPeriod: Number(e.target.value) })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F294A]"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white font-mono focus:outline-none focus:border-[#0F294A]"
                   >
-                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((p) => (
+                    {ALL_PERIODS.map((p) => (
                       <option key={p} value={p}>
-                        第 {p} 節
+                        {formatPeriodLabel(p)}
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              <div>
+                <span className="block font-semibold text-slate-700 mb-1.5">
+                  課程屬性（可複選）
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {SPECIAL_COURSE_FLAGS.map((flag) => {
+                    const checked = form.specialFlags.includes(flag);
+                    return (
+                      <button
+                        key={flag}
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            specialFlags: checked
+                              ? form.specialFlags.filter((f) => f !== flag)
+                              : [...form.specialFlags, flag],
+                          })
+                        }
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded border cursor-pointer ${
+                          checked
+                            ? 'bg-[#0F294A] text-white border-[#0F294A]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {flag}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
