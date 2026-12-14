@@ -28,6 +28,14 @@ import {
 
 const DEFAULT_FILTERS: FilterState = {
   keyword: '',
+  division: '',
+  programType: '',
+  grade: '',
+  department: '',
+  courseType: '',
+  day: '',
+  period: '',
+  specialFlags: [],
   generalOnly: false,
   noMorning8: false,
   freeSlotsOnly: false,
@@ -37,12 +45,13 @@ const DEFAULT_FILTERS: FilterState = {
 export default function App() {
   const [semester, setSemester] = useState('115學年度 第1學期');
   const [roleMode, setRoleMode] = useState<RoleMode>('student');
-  const [isLoggedIn, setIsLoggedIn] = useState(true);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   const [courses, setCourses] = useState<Course[]>(INITIAL_COURSES);
   const [scheduledIds, setScheduledIds] = useState<string[]>(INITIAL_SCHEDULED_IDS);
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
-  const [showSaturday, setShowSaturday] = useState(false);
+  const [showWeekend, setShowWeekend] = useState(false);
+  const [showNightPeriods, setShowNightPeriods] = useState(false);
 
   const [alertMessage, setAlertMessage] = useState<{
     type: 'error' | 'warning' | 'info';
@@ -66,10 +75,12 @@ export default function App() {
 
   const scheduledCourses = useMemo(
     () =>
-      scheduledIds
-        .map((id) => courses.find((c) => c.id === id))
-        .filter((c): c is Course => Boolean(c)),
-    [scheduledIds, courses]
+      isLoggedIn
+        ? scheduledIds
+            .map((id) => courses.find((c) => c.id === id))
+            .filter((c): c is Course => Boolean(c))
+        : [],
+    [isLoggedIn, scheduledIds, courses]
   );
 
   const totalCredits = useMemo(
@@ -145,8 +156,11 @@ export default function App() {
     // 3. 正常加入或候補加入
     const nextCredits = totalCredits + course.credits;
     setScheduledIds((prev) => [...prev, course.id]);
-    if (course.schedule.some((s) => s.day === 6)) {
-      setShowSaturday(true);
+    if (course.schedule.some((s) => s.day === 6 || s.day === 7)) {
+      setShowWeekend(true);
+    }
+    if (course.schedule.some((s) => s.periods.some((p) => p >= 11))) {
+      setShowNightPeriods(true);
     }
 
     if (nextCredits > studentProfile.maxCredits) {
@@ -189,8 +203,11 @@ export default function App() {
     const target = prereqDraftConfirmCourse;
     const nextCredits = totalCredits + target.credits;
     setScheduledIds((prev) => [...prev, target.id]);
-    if (target.schedule.some((s) => s.day === 6)) {
-      setShowSaturday(true);
+    if (target.schedule.some((s) => s.day === 6 || s.day === 7)) {
+      setShowWeekend(true);
+    }
+    if (target.schedule.some((s) => s.periods.some((p) => p >= 11))) {
+      setShowNightPeriods(true);
     }
     setAlertMessage({
       type: nextCredits > studentProfile.maxCredits ? 'error' : 'warning',
@@ -273,8 +290,10 @@ export default function App() {
     setCourses((prev) => [...imported, ...prev]);
   };
 
-  const printDays = showSaturday ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
-  const printPeriods = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const printDays = showWeekend ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5];
+  const printPeriods = showNightPeriods
+    ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -296,7 +315,19 @@ export default function App() {
           setAlertMessage(null);
         }}
         onOpenPortfolio={() => setIsPortfolioOpen(true)}
-        onOpenExport={() => setIsPrintOpen(true)}
+        onOpenExport={() => {
+          if (!isLoggedIn) {
+            setLoginTargetRole('student');
+            setIsLoginOpen(true);
+            setAlertMessage({
+              type: 'warning',
+              title: '請先登入系統後再匯出課表',
+              detail: '目前為未登入訪客狀態，請點擊「立即登入系統」驗證身分後使用匯出功能。',
+            });
+            return;
+          }
+          setIsPrintOpen(true);
+        }}
       />
 
       <main className="no-print flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -315,6 +346,11 @@ export default function App() {
           />
         ) : (
           <StudentWorkspace
+            isLoggedIn={isLoggedIn}
+            onOpenLogin={() => {
+              setLoginTargetRole('student');
+              setIsLoginOpen(true);
+            }}
             courses={courses}
             filteredCourses={filteredCourses}
             filters={filters}
@@ -322,8 +358,10 @@ export default function App() {
             onResetFilters={handleResetFilters}
             scheduledCourses={scheduledCourses}
             studentProfile={studentProfile}
-            showSaturday={showSaturday}
-            onToggleSaturday={() => setShowSaturday((v) => !v)}
+            showWeekend={showWeekend}
+            onToggleWeekend={() => setShowWeekend((v) => !v)}
+            showNightPeriods={showNightPeriods}
+            onToggleNightPeriods={() => setShowNightPeriods((v) => !v)}
             onAddCourse={handleAddCourse}
             onRemoveCourse={handleRemoveCourse}
             onRequestClearAll={() => setIsClearConfirmOpen(true)}
@@ -464,7 +502,8 @@ export default function App() {
         semester={semester}
         studentProfile={studentProfile}
         scheduledCourses={scheduledCourses}
-        showSaturday={showSaturday}
+        showWeekend={showWeekend}
+        showNightPeriods={showNightPeriods}
         onClose={() => setIsPrintOpen(false)}
       />
 
