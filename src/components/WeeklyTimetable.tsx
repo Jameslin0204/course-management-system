@@ -5,6 +5,7 @@ import {
   CalendarCheck2,
   CheckCircle2,
   Clock,
+  LogIn,
   Send,
   ShieldAlert,
   Trash2,
@@ -19,10 +20,14 @@ import {
 } from '../utils/sanitize';
 
 interface WeeklyTimetableProps {
+  isLoggedIn: boolean;
+  onOpenLogin: () => void;
   scheduledCourses: Course[];
   studentProfile: StudentProfile;
-  showSaturday: boolean;
-  onToggleSaturday: () => void;
+  showWeekend: boolean;
+  onToggleWeekend: () => void;
+  showNightPeriods: boolean;
+  onToggleNightPeriods: () => void;
   onRemoveCourse: (courseId: string) => void;
   onRequestClearAll: () => void;
   onTriggerSync: () => void;
@@ -44,6 +49,7 @@ const MOBILE_DAY_LABELS: Record<number, string> = {
   4: '星期四',
   5: '星期五',
   6: '星期六',
+  7: '星期日',
 };
 
 interface CourseSpanBlock {
@@ -53,14 +59,18 @@ interface CourseSpanBlock {
   endPeriod: number;
 }
 
-function getConsecutiveSpans(courses: Course[], visibleDays: number[]): CourseSpanBlock[] {
+function getConsecutiveSpans(
+  courses: Course[],
+  visibleDays: number[],
+  maxPeriod: number
+): CourseSpanBlock[] {
   const blocks: CourseSpanBlock[] = [];
 
   for (const course of courses) {
     for (const slot of course.schedule) {
       if (!visibleDays.includes(slot.day) || slot.periods.length === 0) continue;
       const sorted = [...new Set(slot.periods)]
-        .filter((p) => p >= 1 && p <= 10)
+        .filter((p) => p >= 1 && p <= maxPeriod)
         .sort((a, b) => a - b);
       if (sorted.length === 0) continue;
 
@@ -84,10 +94,14 @@ function getConsecutiveSpans(courses: Course[], visibleDays: number[]): CourseSp
 }
 
 export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
+  isLoggedIn,
+  onOpenLogin,
   scheduledCourses,
   studentProfile,
-  showSaturday,
-  onToggleSaturday,
+  showWeekend,
+  onToggleWeekend,
+  showNightPeriods,
+  onToggleNightPeriods,
   onRemoveCourse,
   onRequestClearAll,
   onTriggerSync,
@@ -95,11 +109,15 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
   alertMessage,
   onDismissAlert,
 }) => {
-  const days = showSaturday ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
-  const periods = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const days = showWeekend ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5];
+  const periods = showNightPeriods
+    ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const maxPeriod = showNightPeriods ? 14 : 10;
+
   const completedCodes = studentProfile.completedCourses.map((c) => c.code);
   const totalCredits = scheduledCourses.reduce((sum, c) => sum + c.credits, 0);
-  const spanBlocks = getConsecutiveSpans(scheduledCourses, days);
+  const spanBlocks = getConsecutiveSpans(scheduledCourses, days, maxPeriod);
 
   return (
     <section
@@ -125,38 +143,52 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
 
           <span
             className={`sm:hidden px-2.5 py-1 border rounded text-xs font-bold tabular-nums ${
-              totalCredits > studentProfile.maxCredits
+              !isLoggedIn
+                ? 'bg-slate-50 text-slate-500 border-slate-200'
+                : totalCredits > studentProfile.maxCredits
                 ? 'bg-red-50 text-red-700 border-red-200'
                 : totalCredits < studentProfile.minCredits
                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                 : 'bg-blue-50 text-[#0F294A] border-blue-200'
             }`}
           >
-            共 {totalCredits} 學分
+            {isLoggedIn ? `共 ${totalCredits} 學分` : '未登入'}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`hidden sm:inline-flex px-2.5 py-1.5 border rounded-md text-xs font-bold tabular-nums ${
-              totalCredits > studentProfile.maxCredits
+              !isLoggedIn
+                ? 'bg-slate-50 text-slate-500 border-slate-200'
+                : totalCredits > studentProfile.maxCredits
                 ? 'bg-red-50 text-red-700 border-red-200'
                 : totalCredits < studentProfile.minCredits
                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                 : 'bg-blue-50 text-[#0F294A] border-blue-200'
             }`}
           >
-            共 {totalCredits} 學分
+            {isLoggedIn ? `共 ${totalCredits} 學分` : '未登入'}
           </span>
 
-          <label className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-md cursor-pointer hover:bg-slate-100 whitespace-nowrap">
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-md cursor-pointer hover:bg-slate-100 whitespace-nowrap">
             <input
               type="checkbox"
-              checked={showSaturday}
-              onChange={onToggleSaturday}
+              checked={showWeekend}
+              onChange={onToggleWeekend}
               className="rounded border-slate-300 text-[#0F294A] focus:ring-[#0F294A]"
             />
-            <span>顯示週六</span>
+            <span>週末(六日)</span>
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-md cursor-pointer hover:bg-slate-100 whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={showNightPeriods}
+              onChange={onToggleNightPeriods}
+              className="rounded border-slate-300 text-[#0F294A] focus:ring-[#0F294A]"
+            />
+            <span>夜間(11-14節)</span>
           </label>
 
           <button
@@ -181,13 +213,13 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
         </div>
       </div>
 
-      {/* 一覽式週課表矩陣：手機版與桌面版皆可於單頁直接顯示週一至週五／六 */}
+      {/* 一覽式週課表矩陣：手機版與桌面版皆可於單頁直接顯示週一至週五／週末 */}
       <div className="p-3 sm:p-5">
         <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
           <div
             className={`grid ${
-              showSaturday
-                ? 'grid-cols-[30px_repeat(6,minmax(0,1fr))] sm:grid-cols-[76px_repeat(6,minmax(0,1fr))]'
+              showWeekend
+                ? 'grid-cols-[28px_repeat(7,minmax(0,1fr))] sm:grid-cols-[76px_repeat(7,minmax(0,1fr))]'
                 : 'grid-cols-[32px_repeat(5,minmax(0,1fr))] sm:grid-cols-[76px_repeat(5,minmax(0,1fr))]'
             }`}
             style={{
@@ -212,7 +244,7 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
                 style={{ gridColumn: idx + 2, gridRow: 1 }}
               >
                 <span className="sm:hidden">
-                  {showSaturday ? DAY_LABELS[day] : MOBILE_DAY_LABELS[day]}
+                  {showWeekend ? DAY_LABELS[day] : MOBILE_DAY_LABELS[day]}
                 </span>
                 <span className="hidden sm:inline">{DAY_LABELS[day]}</span>
               </div>
@@ -230,8 +262,8 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
                     style={{ gridColumn: 1, gridRow }}
                   >
                     <span className="text-[11px] sm:text-xs font-mono font-semibold text-slate-600 tabular-nums">
-                      <span className="sm:hidden">{period}</span>
-                      <span className="hidden sm:inline">第 {period} 節</span>
+                      <span className="sm:hidden">{String(period).padStart(2, '0')}</span>
+                      <span className="hidden sm:inline">節{String(period).padStart(2, '0')}</span>
                     </span>
                     <span className="hidden sm:block text-[10px] font-mono tabular-nums text-slate-400 mt-0.5">
                       {PERIOD_TIMES[period]}
@@ -290,7 +322,6 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
                         {block.course.name}
                       </button>
 
-                      {/* 桌面版顯示快捷移除鈕；手機版點擊課程名稱開啟大綱/移除，避免窄欄文字被遮擋 */}
                       <button
                         type="button"
                         onClick={() => onRemoveCourse(block.course.id)}
@@ -325,7 +356,7 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
           </div>
         </div>
 
-        {/* 衝堂／檢核警示橫幅（位於課表下方，對應行動版直覺檢視） */}
+        {/* 衝堂／檢核警示橫幅 */}
         {alertMessage && (
           <div
             role="alert"
@@ -392,7 +423,7 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
 
       {/* 預排購物車／已排課程明細清單 */}
       <div className="px-3 sm:px-5 pb-5 space-y-3">
-        {totalCredits < studentProfile.minCredits && (
+        {isLoggedIn && totalCredits < studentProfile.minCredits && (
           <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
@@ -408,7 +439,7 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
           </div>
         )}
 
-        {totalCredits > studentProfile.maxCredits && (
+        {isLoggedIn && totalCredits > studentProfile.maxCredits && (
           <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-900 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
@@ -424,7 +455,7 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
           </div>
         )}
 
-        {totalCredits === studentProfile.maxCredits && (
+        {isLoggedIn && totalCredits === studentProfile.maxCredits && (
           <div className="p-3 rounded-lg border border-blue-200 bg-blue-50 text-[#0F294A] text-xs flex items-start gap-2">
             <CheckCircle2 className="w-4 h-4 text-[#0F294A] shrink-0 mt-0.5" aria-hidden="true" />
             <div>
@@ -444,7 +475,24 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
             </span>
           </div>
 
-          {scheduledCourses.length === 0 ? (
+          {!isLoggedIn ? (
+            <div className="py-8 px-4 text-center bg-slate-50 border border-slate-200 rounded-md space-y-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-800">目前為登出訪客狀態</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  您可先行瀏覽與搜尋課程；欲預排週課表或同步選課，請先點擊「立即登入系統」。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F294A] text-white rounded-md hover:bg-[#1E3A5F] transition-colors cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>立即登入系統</span>
+              </button>
+            </div>
+          ) : scheduledCourses.length === 0 ? (
             <div className="py-8 px-4 text-center bg-slate-50 border border-slate-200 rounded-md">
               <p className="text-sm font-medium text-slate-700">尚未加入任何預排課程</p>
               <p className="text-xs text-slate-500 mt-1">
@@ -470,7 +518,7 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
                       <tr key={course.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-3">
                           <div className="font-mono text-[11px] text-slate-500">
-                            {course.code} · {course.category}
+                            {course.code} · {course.courseType}
                           </div>
                           <div className="font-semibold text-slate-900">{course.name}</div>
                         </td>

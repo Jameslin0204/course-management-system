@@ -16,6 +16,7 @@ import {
   StudentProfile,
   SyncOutcomeItem,
 } from '../types/course';
+import { DEMO_ACCOUNTS } from '../data/mockData';
 import {
   checkCourseEligibility,
   DAY_LABELS,
@@ -75,14 +76,30 @@ export const SyllabusModal: React.FC<SyllabusModalProps> = ({
 
         <div className="p-5 space-y-5 text-sm">
           {/* 基本開課資訊 */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-md text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-md text-xs">
             <div>
-              <span className="text-slate-500 block">開課系所</span>
-              <span className="font-semibold text-slate-900">{course.department}</span>
+              <span className="text-slate-500 block">部別 / 學制 / 年級</span>
+              <span className="font-semibold text-slate-900">
+                {course.division} · {course.programType} · {course.grade}年級
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500 block">系所 / 課別</span>
+              <span className="font-semibold text-slate-900">
+                {course.department} · {course.courseType}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500 block">開課班級</span>
+              <span className="font-semibold text-slate-900">
+                {course.className}（<span className="font-mono">{course.classCode}</span>）
+              </span>
             </div>
             <div>
               <span className="text-slate-500 block">授課教師</span>
-              <span className="font-semibold text-slate-900">{course.instructor}</span>
+              <span className="font-semibold text-slate-900">
+                {course.instructor}（<span className="font-mono">{course.instructorCode}</span>）
+              </span>
             </div>
             <div>
               <span className="text-slate-500 block">上課時間</span>
@@ -96,6 +113,14 @@ export const SyllabusModal: React.FC<SyllabusModalProps> = ({
                 {course.room} · {course.credits} 學分
               </span>
             </div>
+            {course.specialFlags.length > 0 && (
+              <div className="col-span-2 sm:col-span-3 pt-1 border-t border-slate-200">
+                <span className="text-slate-500">課程屬性：</span>
+                <span className="font-semibold text-[#0F294A]">
+                  {course.specialFlags.join(' · ')}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 先修檢核狀態 */}
@@ -330,10 +355,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onClose,
   onLoginSuccess,
 }) => {
-  const [account, setAccount] = useState(
-    targetRole === 'admin' ? 'admin_academic' : '11221045'
-  );
-  const [password, setPassword] = useState('demo1234');
+  const [account, setAccount] = useState('');
+  const [password, setPassword] = useState('');
   const [selectedRole, setSelectedRole] = useState<RoleMode>(targetRole);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -354,6 +377,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
     if (cleanPwd.length < 4) {
       setErrorMsg('密碼長度不可少於 4 個字元。');
+      return;
+    }
+
+    const expected = DEMO_ACCOUNTS[selectedRole];
+    if (cleanAcc !== expected.account || cleanPwd !== expected.password) {
+      setErrorMsg('帳號或密碼錯誤，請確認所選身分的帳號與密碼是否正確。');
       return;
     }
 
@@ -403,7 +432,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedRole('student');
-                  setAccount('11221045');
                   setErrorMsg(null);
                 }}
                 className={`py-2 px-3 border rounded-md font-medium cursor-pointer ${
@@ -418,7 +446,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedRole('admin');
-                  setAccount('admin_academic');
                   setErrorMsg(null);
                 }}
                 className={`py-2 px-3 border rounded-md font-medium cursor-pointer ${
@@ -441,21 +468,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               type="text"
               value={account}
               onChange={(e) => setAccount(e.target.value)}
-              placeholder="輸入 4–20 碼英數字"
+              placeholder="請輸入學號或管理者帳號"
+              autoComplete="username"
               className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono focus:outline-none focus:border-[#0F294A]"
             />
           </div>
 
           <div>
             <label htmlFor="login-password" className="block font-semibold text-slate-700 mb-1">
-              密碼（原型示範用）*
+              密碼 *
             </label>
             <input
               id="login-password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="至少 4 碼"
+              placeholder="請輸入密碼"
+              autoComplete="current-password"
               className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-none focus:border-[#0F294A]"
             />
           </div>
@@ -821,7 +850,8 @@ interface PrintExportModalProps {
   semester: string;
   studentProfile: StudentProfile;
   scheduledCourses: Course[];
-  showSaturday: boolean;
+  showWeekend: boolean;
+  showNightPeriods: boolean;
   onClose: () => void;
 }
 
@@ -830,13 +860,16 @@ export const PrintExportModal: React.FC<PrintExportModalProps> = ({
   semester,
   studentProfile,
   scheduledCourses,
-  showSaturday,
+  showWeekend,
+  showNightPeriods,
   onClose,
 }) => {
   if (!isOpen) return null;
 
-  const days = showSaturday ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
-  const periods = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const days = showWeekend ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5];
+  const periods = showNightPeriods
+    ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   const totalCredits = scheduledCourses.reduce((sum, c) => sum + c.credits, 0);
 
   return (

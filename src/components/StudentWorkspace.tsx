@@ -5,6 +5,8 @@ import { CourseSearchPanel } from './CourseSearchPanel';
 import { WeeklyTimetable } from './WeeklyTimetable';
 
 interface StudentWorkspaceProps {
+  isLoggedIn: boolean;
+  onOpenLogin: () => void;
   courses: Course[];
   filteredCourses: Course[];
   filters: FilterState;
@@ -12,8 +14,10 @@ interface StudentWorkspaceProps {
   onResetFilters: () => void;
   scheduledCourses: Course[];
   studentProfile: StudentProfile;
-  showSaturday: boolean;
-  onToggleSaturday: () => void;
+  showWeekend: boolean;
+  onToggleWeekend: () => void;
+  showNightPeriods: boolean;
+  onToggleNightPeriods: () => void;
   onAddCourse: (course: Course) => void;
   onRemoveCourse: (courseId: string) => void;
   onRequestClearAll: () => void;
@@ -24,6 +28,8 @@ interface StudentWorkspaceProps {
 }
 
 export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
+  isLoggedIn,
+  onOpenLogin,
   courses,
   filteredCourses,
   filters,
@@ -31,8 +37,10 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
   onResetFilters,
   scheduledCourses,
   studentProfile,
-  showSaturday,
-  onToggleSaturday,
+  showWeekend,
+  onToggleWeekend,
+  showNightPeriods,
+  onToggleNightPeriods,
   onAddCourse,
   onRemoveCourse,
   onRequestClearAll,
@@ -100,10 +108,14 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
           }`}
         >
           <WeeklyTimetable
+            isLoggedIn={isLoggedIn}
+            onOpenLogin={onOpenLogin}
             scheduledCourses={scheduledCourses}
             studentProfile={studentProfile}
-            showSaturday={showSaturday}
-            onToggleSaturday={onToggleSaturday}
+            showWeekend={showWeekend}
+            onToggleWeekend={onToggleWeekend}
+            showNightPeriods={showNightPeriods}
+            onToggleNightPeriods={onToggleNightPeriods}
             onRemoveCourse={onRemoveCourse}
             onRequestClearAll={onRequestClearAll}
             onTriggerSync={onTriggerSync}

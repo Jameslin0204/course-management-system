@@ -72,21 +72,29 @@ export const TopNav: React.FC<TopNavProps> = ({
             <div className="h-5 w-px bg-white/20" aria-hidden="true" />
 
             <div className="flex items-center gap-2 text-sm whitespace-nowrap">
-              <span className="text-slate-300">已排學分</span>
-              <span
-                className={`font-mono tabular-nums text-base font-semibold ${
-                  totalCredits > studentProfile.maxCredits
-                    ? 'text-red-300'
-                    : totalCredits < studentProfile.minCredits
-                    ? 'text-amber-300'
-                    : 'text-white'
-                }`}
-              >
-                {totalCredits}
-              </span>
-              <span className="text-slate-300 text-xs tabular-nums">
-                學分（{scheduledCount} 門 · 限制 {studentProfile.minCredits}–{studentProfile.maxCredits}）
-              </span>
+              {!isLoggedIn ? (
+                <span className="text-slate-300 text-xs">尚未登入系統</span>
+              ) : roleMode === 'admin' ? (
+                <span className="text-slate-200 text-xs font-medium">課務管理者模式</span>
+              ) : (
+                <>
+                  <span className="text-slate-300">已排學分</span>
+                  <span
+                    className={`font-mono tabular-nums text-base font-semibold ${
+                      totalCredits > studentProfile.maxCredits
+                        ? 'text-red-300'
+                        : totalCredits < studentProfile.minCredits
+                        ? 'text-amber-300'
+                        : 'text-white'
+                    }`}
+                  >
+                    {totalCredits}
+                  </span>
+                  <span className="text-slate-300 text-xs tabular-nums">
+                    學分（{scheduledCount} 門 · 限制 {studentProfile.minCredits}–{studentProfile.maxCredits}）
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -115,19 +123,27 @@ export const TopNav: React.FC<TopNavProps> = ({
             <option value="114學年度 第2學期（歷史參考）">114學年度 第2學期（歷史參考）</option>
           </select>
           <div className="text-slate-200 whitespace-nowrap tabular-nums">
-            已排{' '}
-            <strong
-              className={`font-mono text-sm ${
-                totalCredits > studentProfile.maxCredits
-                  ? 'text-red-300'
-                  : totalCredits < studentProfile.minCredits
-                  ? 'text-amber-300'
-                  : 'text-white'
-              }`}
-            >
-              {totalCredits}
-            </strong>{' '}
-            / {studentProfile.minCredits}–{studentProfile.maxCredits} 學分 · {scheduledCount} 門
+            {!isLoggedIn ? (
+              <span className="text-slate-300">尚未登入系統</span>
+            ) : roleMode === 'admin' ? (
+              <span className="text-slate-200 font-medium">課務管理者模式</span>
+            ) : (
+              <>
+                已排{' '}
+                <strong
+                  className={`font-mono text-sm ${
+                    totalCredits > studentProfile.maxCredits
+                      ? 'text-red-300'
+                      : totalCredits < studentProfile.minCredits
+                      ? 'text-amber-300'
+                      : 'text-white'
+                  }`}
+                >
+                  {totalCredits}
+                </strong>{' '}
+                / {studentProfile.minCredits}–{studentProfile.maxCredits} 學分 · {scheduledCount} 門
+              </>
+            )}
           </div>
         </div>
       </header>
