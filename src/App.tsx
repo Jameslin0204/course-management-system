@@ -13,9 +13,11 @@ import {
 } from './lib/coursePlanCache';
 import {
   type CoursePlanPayload,
+  deleteCourseFromSupabase,
   isSupabaseConfigured,
   loadCoursePlan,
-  saveCoursePlan,
+  seedCoursesFromInitial,
+  upsertCoursesToSupabase,
 } from './lib/supabase';
 import { Course, FilterState, RoleMode } from './types/course';
 import {
@@ -92,13 +94,29 @@ export default function App() {
     message: string;
     detail?: string;
     canRetryLoad?: boolean;
+    canSeedInitial?: boolean;
     canRetrySave?: boolean;
   } | null>(null);
   const hasCacheRef = useRef(Boolean(cachedSnapshot));
   const hasStartedInitSyncRef = useRef(false);
   const isMountedRef = useRef(true);
   const canWriteRemoteRef = useRef(false);
-  const pendingPayloadRef = useRef<CoursePlanPayload | null>(null);
+  const latestCoursesRef = useRef<Course[]>(
+    cachedSnapshot?.payload.courses ?? INITIAL_COURSES
+  );
+  const latestPlanStateRef = useRef<CoursePlanPayload>({
+    semester: cachedSnapshot?.payload.semester ?? '115學年度 第1學期',
+    courses: cachedSnapshot?.payload.courses ?? INITIAL_COURSES,
+    scheduledIds: cachedSnapshot?.payload.scheduledIds ?? INITIAL_SCHEDULED_IDS,
+    showWeekend: Boolean(cachedSnapshot?.payload.showWeekend),
+    showNightPeriods: Boolean(cachedSnapshot?.payload.showNightPeriods),
+  });
+  const pendingAdminActionRef = useRef<
+    | { kind: 'upsert'; courses: Course[] }
+    | { kind: 'delete'; courseId: string }
+    | { kind: 'seed' }
+    | null
+  >(null);
   const saveSeqRef = useRef(0);
 
   const [alertMessage, setAlertMessage] = useState<{
@@ -160,111 +178,122 @@ export default function App() {
     [semester, courses, scheduledIds, showWeekend, showNightPeriods]
   );
 
-  const persistPlan = useCallback(async (payload: CoursePlanPayload) => {
-    pendingPayloadRef.current = payload;
-
-    if (!isSupabaseConfigured) {
-      setSyncNotice({
-        type: 'warning',
-        message:
-          '尚未設定 Supabase 環境變數（VITE_SUPABASE_URL 與 VITE_SUPABASE_PUBLISHABLE_KEY），變更僅暫存於本機畫面。',
-      });
-      return;
-    }
-
-    if (!canWriteRemoteRef.current) {
-      setSyncNotice({
-        type: 'error',
-        message:
-          '尚未成功載入雲端課表，為避免覆蓋 Supabase 既有資料，本次變更未自動同步。請先點選「重新載入」。',
-        canRetryLoad: true,
-        canRetrySave: false,
-      });
-      return;
-    }
-
-    const seq = ++saveSeqRef.current;
-    setIsSavingPlan(true);
-    const result = await saveCoursePlan(payload);
-    if (!isMountedRef.current || seq !== saveSeqRef.current) return;
-    setIsSavingPlan(false);
-
-    if (!result.ok) {
-      const transient =
-        result.isTransient || isTransientNetworkError(result.message);
-      setSyncNotice({
-        type: result.unconfigured || transient ? 'warning' : 'error',
-        message: transient
-          ? '目前無法連線雲端同步（變更暫存於本機畫面），恢復連線後可按「重試同步」。'
-          : result.message,
-        detail: transient ? result.message : undefined,
-        canRetrySave: !result.unconfigured,
-      });
-      return;
-    }
-
-    writeCachedCoursePlan(payload, result.updatedAt);
+  // 學生端個人預排設定（semester / scheduledIds / 顯示切換）同步保存在 localStorage 快取
+  const persistLocalPlan = useCallback((payload: CoursePlanPayload) => {
+    latestCoursesRef.current = payload.courses;
+    latestPlanStateRef.current = payload;
+    writeCachedCoursePlan(payload, new Date().toISOString());
     hasCacheRef.current = true;
-    pendingPayloadRef.current = null;
-    setSyncNotice(null);
   }, []);
+
+  const runAdminMutation = useCallback(
+    async (
+      action:
+        | { kind: 'upsert'; courses: Course[] }
+        | { kind: 'delete'; courseId: string }
+        | { kind: 'seed' },
+      nextLocalPayload: CoursePlanPayload
+    ) => {
+      pendingAdminActionRef.current = action;
+      persistLocalPlan(nextLocalPayload);
+
+      if (!isSupabaseConfigured) {
+        setSyncNotice({
+          type: 'warning',
+          message:
+            '尚未設定 Supabase 環境變數，課程變更已暫存於本機快取，未寫入雲端資料庫。',
+        });
+        return;
+      }
+
+      if (!canWriteRemoteRef.current && action.kind !== 'seed') {
+        setSyncNotice({
+          type: 'warning',
+          message:
+            '尚未成功連線讀取雲端 courses 資料表，課程變更暫存於本機快取。請先按「重新載入」。',
+          canRetryLoad: true,
+        });
+        return;
+      }
+
+      const seq = ++saveSeqRef.current;
+      setIsSavingPlan(true);
+
+      const result =
+        action.kind === 'seed'
+          ? await seedCoursesFromInitial(INITIAL_COURSES)
+          : action.kind === 'delete'
+          ? await deleteCourseFromSupabase(action.courseId)
+          : await upsertCoursesToSupabase(action.courses);
+
+      if (!isMountedRef.current || seq !== saveSeqRef.current) return;
+      setIsSavingPlan(false);
+
+      if (!result.ok) {
+        const transient =
+          result.isTransient || isTransientNetworkError(result.message);
+        setSyncNotice({
+          type: result.unconfigured || transient ? 'warning' : 'error',
+          message: transient
+            ? '目前無法連線雲端同步（變更已暫存於本機快取），恢復連線後可按「重試同步」。'
+            : result.message,
+          detail: transient ? result.message : undefined,
+          canRetrySave: !result.unconfigured,
+        });
+        return;
+      }
+
+      writeCachedCoursePlan(nextLocalPayload, result.updatedAt);
+      hasCacheRef.current = true;
+      canWriteRemoteRef.current = true;
+      pendingAdminActionRef.current = null;
+      setSyncNotice(null);
+    },
+    [persistLocalPlan]
+  );
 
   const hydrateFromSupabase = useCallback(async () => {
     setIsLoadingPlan(true);
-    setSyncNotice(null);
 
     const result = await loadCoursePlan();
     if (!isMountedRef.current) return;
 
     if (result.status === 'ok') {
-      setSemester(result.payload.semester);
-      setCourses(result.payload.courses);
-      setScheduledIds(result.payload.scheduledIds);
-      setShowWeekend(Boolean(result.payload.showWeekend));
-      setShowNightPeriods(Boolean(result.payload.showNightPeriods));
-      writeCachedCoursePlan(result.payload, result.updatedAt);
+      const validIds = new Set(result.courses.map((c) => c.id));
+      const currentPlan = latestPlanStateRef.current;
+      const mergedScheduledIds = currentPlan.scheduledIds.filter((id) =>
+        validIds.has(id)
+      );
+      const nextPayload: CoursePlanPayload = {
+        semester: currentPlan.semester,
+        courses: result.courses,
+        scheduledIds: mergedScheduledIds,
+        showWeekend: currentPlan.showWeekend,
+        showNightPeriods: currentPlan.showNightPeriods,
+      };
+
+      setCourses(result.courses);
+      setScheduledIds(mergedScheduledIds);
+      latestCoursesRef.current = result.courses;
+      latestPlanStateRef.current = nextPayload;
+      writeCachedCoursePlan(nextPayload, result.updatedAt);
       hasCacheRef.current = true;
       canWriteRemoteRef.current = true;
-      pendingPayloadRef.current = null;
+      pendingAdminActionRef.current = null;
       setSyncNotice(null);
       setIsLoadingPlan(false);
       return;
     }
 
     if (result.status === 'empty') {
-      const seedPayload: CoursePlanPayload = {
-        semester: '115學年度 第1學期',
-        courses: INITIAL_COURSES,
-        scheduledIds: INITIAL_SCHEDULED_IDS,
-        showWeekend: false,
-        showNightPeriods: false,
-      };
-      setSemester(seedPayload.semester);
-      setCourses(seedPayload.courses);
-      setScheduledIds(seedPayload.scheduledIds);
-      setShowWeekend(false);
-      setShowNightPeriods(false);
       canWriteRemoteRef.current = true;
-
-      const seedResult = await saveCoursePlan(seedPayload);
-      if (!isMountedRef.current) return;
-
-      if (!seedResult.ok) {
-        pendingPayloadRef.current = seedPayload;
-        const transient =
-          seedResult.isTransient || isTransientNetworkError(seedResult.message);
-        setSyncNotice({
-          type: transient ? 'warning' : 'error',
-          message: transient
-            ? '資料庫目前為空，暫以預設資料顯示；目前無法連線雲端同步，可稍後按「重試同步」。'
-            : `資料庫目前為空，已載入預設資料，但初始化寫入 Supabase 失敗：${seedResult.message}`,
-          detail: transient ? seedResult.message : undefined,
-          canRetrySave: !seedResult.unconfigured,
-        });
-      } else {
-        writeCachedCoursePlan(seedPayload, seedResult.updatedAt);
-        hasCacheRef.current = true;
-      }
+      setSyncNotice({
+        type: 'warning',
+        message:
+          'Supabase 的 courses 資料表目前為空（畫面暫以本機快取或預設資料顯示），可手動點選「寫入預設課程」將初始資料回填至 5 張資料表。',
+        canSeedInitial: true,
+        canRetryLoad: true,
+      });
       setIsLoadingPlan(false);
       return;
     }
@@ -279,7 +308,7 @@ export default function App() {
       return;
     }
 
-    // error：保留目前畫面與本機快取，不覆寫遠端也不清空現有課表
+    // error：保留目前畫面與 localStorage 快取，不要紅框整頁卡死
     canWriteRemoteRef.current = false;
     const transient =
       result.isTransient || isTransientNetworkError(result.message);
@@ -296,6 +325,25 @@ export default function App() {
     setIsLoadingPlan(false);
   }, []);
 
+  const handleManualSeedCourses = useCallback(async () => {
+    const validIds = new Set(INITIAL_COURSES.map((c) => c.id));
+    const currentPlan = latestPlanStateRef.current;
+    const nextScheduledIds =
+      currentPlan.scheduledIds.filter((id) => validIds.has(id)).length > 0
+        ? currentPlan.scheduledIds.filter((id) => validIds.has(id))
+        : INITIAL_SCHEDULED_IDS;
+    const seedPayload: CoursePlanPayload = {
+      semester: currentPlan.semester,
+      courses: INITIAL_COURSES,
+      scheduledIds: nextScheduledIds,
+      showWeekend: currentPlan.showWeekend,
+      showNightPeriods: currentPlan.showNightPeriods,
+    };
+    setCourses(INITIAL_COURSES);
+    setScheduledIds(nextScheduledIds);
+    await runAdminMutation({ kind: 'seed' }, seedPayload);
+  }, [runAdminMutation]);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -311,19 +359,19 @@ export default function App() {
 
   const handleSemesterChange = (nextSemester: string) => {
     setSemester(nextSemester);
-    void persistPlan(buildPlanPayload({ semester: nextSemester }));
+    persistLocalPlan(buildPlanPayload({ semester: nextSemester }));
   };
 
   const handleToggleWeekend = () => {
     const next = !showWeekend;
     setShowWeekend(next);
-    void persistPlan(buildPlanPayload({ showWeekend: next }));
+    persistLocalPlan(buildPlanPayload({ showWeekend: next }));
   };
 
   const handleToggleNightPeriods = () => {
     const next = !showNightPeriods;
     setShowNightPeriods(next);
-    void persistPlan(buildPlanPayload({ showNightPeriods: next }));
+    persistLocalPlan(buildPlanPayload({ showNightPeriods: next }));
   };
 
   const handleFilterChange = (next: Partial<FilterState>) => {
@@ -391,7 +439,7 @@ export default function App() {
     if (nextShowNightPeriods !== showNightPeriods) {
       setShowNightPeriods(nextShowNightPeriods);
     }
-    void persistPlan(
+    persistLocalPlan(
       buildPlanPayload({
         scheduledIds: nextScheduledIds,
         showWeekend: nextShowWeekend,
@@ -451,7 +499,7 @@ export default function App() {
     if (nextShowNightPeriods !== showNightPeriods) {
       setShowNightPeriods(nextShowNightPeriods);
     }
-    void persistPlan(
+    persistLocalPlan(
       buildPlanPayload({
         scheduledIds: nextScheduledIds,
         showWeekend: nextShowWeekend,
@@ -479,7 +527,7 @@ export default function App() {
     const nextCredits = Math.max(0, totalCredits - (removed?.credits ?? 0));
     const nextScheduledIds = scheduledIds.filter((id) => id !== courseId);
     setScheduledIds(nextScheduledIds);
-    void persistPlan(buildPlanPayload({ scheduledIds: nextScheduledIds }));
+    persistLocalPlan(buildPlanPayload({ scheduledIds: nextScheduledIds }));
     if (nextCredits > studentProfile.maxCredits) {
       setAlertMessage({
         type: 'error',
@@ -504,7 +552,7 @@ export default function App() {
   const handleClearAllConfirmed = () => {
     setScheduledIds([]);
     setIsClearConfirmOpen(false);
-    void persistPlan(buildPlanPayload({ scheduledIds: [] }));
+    persistLocalPlan(buildPlanPayload({ scheduledIds: [] }));
     setAlertMessage({
       type: 'info',
       title: '已清空週課表',
@@ -521,17 +569,23 @@ export default function App() {
     setIsSyncOpen(true);
   };
 
-  // 管理者操作處理
+  // 管理者操作處理：同步寫入 5 張正規化 Supabase 資料表
   const handleAdminAddCourse = (newCourse: Course) => {
     const nextCourses = [newCourse, ...courses];
     setCourses(nextCourses);
-    void persistPlan(buildPlanPayload({ courses: nextCourses }));
+    void runAdminMutation(
+      { kind: 'upsert', courses: [newCourse] },
+      buildPlanPayload({ courses: nextCourses })
+    );
   };
 
   const handleAdminUpdateCourse = (updated: Course) => {
     const nextCourses = courses.map((c) => (c.id === updated.id ? updated : c));
     setCourses(nextCourses);
-    void persistPlan(buildPlanPayload({ courses: nextCourses }));
+    void runAdminMutation(
+      { kind: 'upsert', courses: [updated] },
+      buildPlanPayload({ courses: nextCourses })
+    );
   };
 
   const handleAdminDeleteConfirmed = () => {
@@ -542,7 +596,8 @@ export default function App() {
     setCourses(nextCourses);
     setScheduledIds(nextScheduledIds);
     setCourseToDelete(null);
-    void persistPlan(
+    void runAdminMutation(
+      { kind: 'delete', courseId: idToRemove },
       buildPlanPayload({ courses: nextCourses, scheduledIds: nextScheduledIds })
     );
   };
@@ -550,7 +605,10 @@ export default function App() {
   const handleBatchImportCourses = (imported: Course[]) => {
     const nextCourses = [...imported, ...courses];
     setCourses(nextCourses);
-    void persistPlan(buildPlanPayload({ courses: nextCourses }));
+    void runAdminMutation(
+      { kind: 'upsert', courses: imported },
+      buildPlanPayload({ courses: nextCourses })
+    );
   };
 
   const printDays = showWeekend ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5];
@@ -620,6 +678,16 @@ export default function App() {
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {syncNotice.canSeedInitial && (
+                <button
+                  type="button"
+                  onClick={() => void handleManualSeedCourses()}
+                  disabled={isSavingPlan || isLoadingPlan}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium bg-[#0F294A] text-white rounded-md hover:bg-[#1E3A5F] cursor-pointer disabled:opacity-50"
+                >
+                  <span>寫入預設課程</span>
+                </button>
+              )}
               {syncNotice.canRetryLoad && (
                 <button
                   type="button"
@@ -631,12 +699,15 @@ export default function App() {
                   <span>重新載入</span>
                 </button>
               )}
-              {syncNotice.canRetrySave && pendingPayloadRef.current && (
+              {syncNotice.canRetrySave && pendingAdminActionRef.current && (
                 <button
                   type="button"
                   onClick={() => {
-                    if (pendingPayloadRef.current) {
-                      void persistPlan(pendingPayloadRef.current);
+                    if (pendingAdminActionRef.current) {
+                      void runAdminMutation(
+                        pendingAdminActionRef.current,
+                        latestPlanStateRef.current
+                      );
                     }
                   }}
                   disabled={isSavingPlan}
@@ -722,7 +793,7 @@ export default function App() {
           </span>
           <span>
             {isSupabaseConfigured
-              ? '已啟用 Supabase course_plans 資料表同步（mockData 作為初始預設值）'
+              ? '已啟用 Supabase 5 張正規化課程資料表同步（courses 及 4 張子表，搭配本機快取）'
               : '尚未設定 Supabase 環境變數，目前使用模擬預設資料運作'}
           </span>
         </div>
