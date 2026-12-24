@@ -6,6 +6,12 @@ import {
   INITIAL_SCHEDULED_IDS,
 } from './data/mockData';
 import {
+  type CachedCoursePlanSnapshot,
+  isTransientNetworkError,
+  readCachedCoursePlan,
+  writeCachedCoursePlan,
+} from './lib/coursePlanCache';
+import {
   type CoursePlanPayload,
   isSupabaseConfigured,
   loadCoursePlan,
@@ -50,18 +56,36 @@ const DEFAULT_FILTERS: FilterState = {
 };
 
 export default function App() {
-  const [semester, setSemester] = useState('115學年度 第1學期');
+  const initialCacheRef = useRef<CachedCoursePlanSnapshot | null | undefined>(
+    undefined
+  );
+  if (initialCacheRef.current === undefined) {
+    initialCacheRef.current = readCachedCoursePlan();
+  }
+  const cachedSnapshot = initialCacheRef.current;
+
+  const [semester, setSemester] = useState(
+    cachedSnapshot?.payload.semester ?? '115學年度 第1學期'
+  );
   const [roleMode, setRoleMode] = useState<RoleMode>('student');
   const [isLoggedIn, setIsLoggedIn] = useState(false);
 
-  const [courses, setCourses] = useState<Course[]>(INITIAL_COURSES);
-  const [scheduledIds, setScheduledIds] = useState<string[]>(INITIAL_SCHEDULED_IDS);
+  const [courses, setCourses] = useState<Course[]>(
+    cachedSnapshot?.payload.courses ?? INITIAL_COURSES
+  );
+  const [scheduledIds, setScheduledIds] = useState<string[]>(
+    cachedSnapshot?.payload.scheduledIds ?? INITIAL_SCHEDULED_IDS
+  );
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
-  const [showWeekend, setShowWeekend] = useState(false);
-  const [showNightPeriods, setShowNightPeriods] = useState(false);
+  const [showWeekend, setShowWeekend] = useState(
+    Boolean(cachedSnapshot?.payload.showWeekend)
+  );
+  const [showNightPeriods, setShowNightPeriods] = useState(
+    Boolean(cachedSnapshot?.payload.showNightPeriods)
+  );
 
-  // Supabase 載入與同步狀態
-  const [isLoadingPlan, setIsLoadingPlan] = useState(true);
+  // Supabase 背景同步狀態（快取優先，不阻斷首屏呈現）
+  const [isLoadingPlan, setIsLoadingPlan] = useState(false);
   const [isSavingPlan, setIsSavingPlan] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{
     type: 'error' | 'warning';
@@ -69,6 +93,9 @@ export default function App() {
     canRetryLoad?: boolean;
     canRetrySave?: boolean;
   } | null>(null);
+  const hasCacheRef = useRef(Boolean(cachedSnapshot));
+  const hasStartedInitSyncRef = useRef(false);
+  const isMountedRef = useRef(true);
   const canWriteRemoteRef = useRef(false);
   const pendingPayloadRef = useRef<CoursePlanPayload | null>(null);
   const saveSeqRef = useRef(0);
@@ -158,29 +185,34 @@ export default function App() {
     const seq = ++saveSeqRef.current;
     setIsSavingPlan(true);
     const result = await saveCoursePlan(payload);
-    if (seq !== saveSeqRef.current) return;
+    if (!isMountedRef.current || seq !== saveSeqRef.current) return;
     setIsSavingPlan(false);
 
     if (!result.ok) {
+      const transient =
+        result.isTransient || isTransientNetworkError(result.message);
       setSyncNotice({
-        type: result.unconfigured ? 'warning' : 'error',
-        message: result.message,
+        type: result.unconfigured || transient ? 'warning' : 'error',
+        message: transient
+          ? '目前無法連線雲端同步（變更暫存於本機畫面），恢復連線後可按「重試同步」。'
+          : result.message,
         canRetrySave: !result.unconfigured,
       });
       return;
     }
 
+    writeCachedCoursePlan(payload, result.updatedAt);
+    hasCacheRef.current = true;
     pendingPayloadRef.current = null;
     setSyncNotice(null);
   }, []);
 
-  const hydrateFromSupabase = useCallback(async (isActive?: () => boolean) => {
+  const hydrateFromSupabase = useCallback(async () => {
     setIsLoadingPlan(true);
     setSyncNotice(null);
-    canWriteRemoteRef.current = false;
 
     const result = await loadCoursePlan();
-    if (isActive && !isActive()) return;
+    if (!isMountedRef.current) return;
 
     if (result.status === 'ok') {
       setSemester(result.payload.semester);
@@ -188,6 +220,8 @@ export default function App() {
       setScheduledIds(result.payload.scheduledIds);
       setShowWeekend(Boolean(result.payload.showWeekend));
       setShowNightPeriods(Boolean(result.payload.showNightPeriods));
+      writeCachedCoursePlan(result.payload, result.updatedAt);
+      hasCacheRef.current = true;
       canWriteRemoteRef.current = true;
       pendingPayloadRef.current = null;
       setSyncNotice(null);
@@ -211,37 +245,64 @@ export default function App() {
       canWriteRemoteRef.current = true;
 
       const seedResult = await saveCoursePlan(seedPayload);
-      if (isActive && !isActive()) return;
+      if (!isMountedRef.current) return;
 
       if (!seedResult.ok) {
         pendingPayloadRef.current = seedPayload;
+        const transient =
+          seedResult.isTransient || isTransientNetworkError(seedResult.message);
         setSyncNotice({
-          type: 'error',
-          message: `資料庫目前為空，已載入預設資料，但初始化寫入 Supabase 失敗：${seedResult.message}`,
+          type: transient ? 'warning' : 'error',
+          message: transient
+            ? '資料庫目前為空，暫以預設資料顯示；目前無法連線雲端同步，可稍後按「重試同步」。'
+            : `資料庫目前為空，已載入預設資料，但初始化寫入 Supabase 失敗：${seedResult.message}`,
           canRetrySave: !seedResult.unconfigured,
         });
+      } else {
+        writeCachedCoursePlan(seedPayload, seedResult.updatedAt);
+        hasCacheRef.current = true;
       }
       setIsLoadingPlan(false);
       return;
     }
 
-    // unconfigured 或 error：保留預設 mockData，不自動覆寫遠端
-    setCourses(INITIAL_COURSES);
-    setScheduledIds(INITIAL_SCHEDULED_IDS);
+    if (result.status === 'unconfigured') {
+      canWriteRemoteRef.current = false;
+      setSyncNotice({
+        type: 'warning',
+        message: result.message,
+      });
+      setIsLoadingPlan(false);
+      return;
+    }
+
+    // error：保留目前畫面與本機快取，不覆寫遠端也不清空現有課表
+    canWriteRemoteRef.current = false;
+    const transient =
+      result.isTransient || isTransientNetworkError(result.message);
     setSyncNotice({
-      type: result.status === 'unconfigured' ? 'warning' : 'error',
-      message: result.message,
-      canRetryLoad: result.status === 'error',
+      type: transient ? 'warning' : 'error',
+      message: transient
+        ? hasCacheRef.current
+          ? '目前無法連線雲端同步（已顯示本機快取），可按重新載入'
+          : '目前無法連線雲端同步（已顯示預設資料），可按重新載入'
+        : result.message,
+      canRetryLoad: true,
     });
     setIsLoadingPlan(false);
   }, []);
 
   useEffect(() => {
-    let active = true;
-    void hydrateFromSupabase(() => active);
+    isMountedRef.current = true;
     return () => {
-      active = false;
+      isMountedRef.current = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (hasStartedInitSyncRef.current) return;
+    hasStartedInitSyncRef.current = true;
+    void hydrateFromSupabase();
   }, [hydrateFromSupabase]);
 
   const handleSemesterChange = (nextSemester: string) => {
@@ -586,37 +647,22 @@ export default function App() {
           </div>
         )}
 
-        {isSavingPlan && (
+        {(isLoadingPlan || isSavingPlan) && (
           <div
             role="status"
             aria-live="polite"
             className="px-3.5 py-2 rounded-md bg-blue-50 border border-blue-200 text-[#0F294A] text-xs inline-flex items-center gap-2"
           >
             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-            <span>正在同步課程與課表變更至 Supabase…</span>
+            <span>
+              {isSavingPlan
+                ? '正在同步課程與課表變更至 Supabase…'
+                : '正在背景同步雲端課程與課表資料…'}
+            </span>
           </div>
         )}
 
-        {isLoadingPlan ? (
-          <div
-            role="status"
-            aria-live="polite"
-            className="bg-white border border-slate-200 rounded-lg py-20 px-6 flex flex-col items-center justify-center gap-3 text-center"
-          >
-            <Loader2
-              className="w-6 h-6 text-[#0F294A] animate-spin"
-              aria-hidden="true"
-            />
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                正在載入課程與課表資料…
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                正在從 Supabase 讀取最新設定，請稍候。
-              </p>
-            </div>
-          </div>
-        ) : isLoggedIn && roleMode === 'admin' ? (
+        {isLoggedIn && roleMode === 'admin' ? (
           <AdminWorkspace
             courses={courses}
             isLoggedIn={isLoggedIn}
