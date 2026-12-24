@@ -65,6 +65,55 @@ export type SaveCoursePlanResult =
   | { ok: true; updatedAt: string }
   | { ok: false; unconfigured?: boolean; message: string };
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isTransientNetworkError(err: unknown): boolean {
+  const parts: string[] = [];
+  if (err instanceof Error) {
+    parts.push(err.name, err.message);
+  } else if (typeof err === 'string') {
+    parts.push(err);
+  } else if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.name === 'string') parts.push(rec.name);
+    if (typeof rec.message === 'string') parts.push(rec.message);
+    if (typeof rec.details === 'string') parts.push(rec.details);
+  }
+  const combined = parts.join(' ');
+  return (
+    err instanceof TypeError ||
+    /failed to fetch|load failed|err_name_not_resolved|networkerror|fetch failed|timed out|abort/i.test(
+      combined
+    )
+  );
+}
+
+async function runWithRetry<T>(
+  operation: () => Promise<T>,
+  shouldRetry: (value: T) => boolean,
+  maxRetries = 2,
+  baseDelayMs = 450
+): Promise<T> {
+  let lastResult!: T;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const result = await operation();
+      lastResult = result;
+      if (!shouldRetry(result) || attempt === maxRetries) {
+        return result;
+      }
+    } catch (err) {
+      if (!isTransientNetworkError(err) || attempt === maxRetries) {
+        throw err;
+      }
+    }
+    await sleep(baseDelayMs * Math.pow(2, attempt));
+  }
+
+  return lastResult;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -238,8 +287,11 @@ function normalizeCoursePlanPayload(raw: unknown): CoursePlanPayload | null {
   };
 }
 
-export async function loadCoursePlan(): Promise<LoadCoursePlanResult> {
-  if (!supabase) {
+let inflightLoadPromise: Promise<LoadCoursePlanResult> | null = null;
+
+async function executeLoadCoursePlan(): Promise<LoadCoursePlanResult> {
+  const client = supabase;
+  if (!client) {
     return {
       status: 'unconfigured',
       message:
@@ -248,37 +300,45 @@ export async function loadCoursePlan(): Promise<LoadCoursePlanResult> {
   }
 
   try {
-    const { data, error } = await supabase
-      .from(COURSE_PLANS_TABLE)
-      .select('id, payload, updated_at')
-      .eq('id', COURSE_PLAN_ROW_ID)
-      .maybeSingle();
+    const result = await runWithRetry<LoadCoursePlanResult>(
+      async () => {
+        const { data, error } = await client
+          .from(COURSE_PLANS_TABLE)
+          .select('id, payload, updated_at')
+          .eq('id', COURSE_PLAN_ROW_ID)
+          .maybeSingle();
 
-    if (error) {
-      return {
-        status: 'error',
-        message: `讀取 Supabase 課表資料失敗：${error.message}`,
-      };
-    }
+        if (error) {
+          return {
+            status: 'error',
+            message: `讀取 Supabase 課表資料失敗：${error.message}`,
+          };
+        }
 
-    if (!data || data.payload === null || data.payload === undefined) {
-      return { status: 'empty' };
-    }
+        if (!data || data.payload === null || data.payload === undefined) {
+          return { status: 'empty' };
+        }
 
-    const payload = normalizeCoursePlanPayload(data.payload);
-    if (!payload) {
-      return {
-        status: 'error',
-        message:
-          'Supabase 內的 course_plans.payload 資料格式不正確，已暫時使用預設資料且未覆寫遠端內容。',
-      };
-    }
+        const payload = normalizeCoursePlanPayload(data.payload);
+        if (!payload) {
+          return {
+            status: 'error',
+            message:
+              'Supabase 內的 course_plans.payload 資料格式不正確，已暫時使用預設資料且未覆寫遠端內容。',
+          };
+        }
 
-    return {
-      status: 'ok',
-      payload,
-      updatedAt: typeof data.updated_at === 'string' ? data.updated_at : null,
-    };
+        return {
+          status: 'ok',
+          payload,
+          updatedAt: typeof data.updated_at === 'string' ? data.updated_at : null,
+        };
+      },
+      (res) =>
+        res.status === 'error' && isTransientNetworkError(res.message)
+    );
+
+    return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : '未知網路錯誤';
     return {
@@ -288,10 +348,23 @@ export async function loadCoursePlan(): Promise<LoadCoursePlanResult> {
   }
 }
 
+export async function loadCoursePlan(): Promise<LoadCoursePlanResult> {
+  if (inflightLoadPromise) {
+    return inflightLoadPromise;
+  }
+
+  inflightLoadPromise = executeLoadCoursePlan().finally(() => {
+    inflightLoadPromise = null;
+  });
+
+  return inflightLoadPromise;
+}
+
 export async function saveCoursePlan(
   payload: CoursePlanPayload
 ): Promise<SaveCoursePlanResult> {
-  if (!supabase) {
+  const client = supabase;
+  if (!client) {
     return {
       ok: false,
       unconfigured: true,
@@ -302,23 +375,30 @@ export async function saveCoursePlan(
 
   try {
     const updatedAt = new Date().toISOString();
-    const { error } = await supabase.from(COURSE_PLANS_TABLE).upsert(
-      {
-        id: COURSE_PLAN_ROW_ID,
-        payload,
-        updated_at: updatedAt,
+    const result = await runWithRetry<SaveCoursePlanResult>(
+      async () => {
+        const { error } = await client.from(COURSE_PLANS_TABLE).upsert(
+          {
+            id: COURSE_PLAN_ROW_ID,
+            payload,
+            updated_at: updatedAt,
+          },
+          { onConflict: 'id' }
+        );
+
+        if (error) {
+          return {
+            ok: false,
+            message: `同步至 Supabase 失敗：${error.message}`,
+          };
+        }
+
+        return { ok: true, updatedAt };
       },
-      { onConflict: 'id' }
+      (res) => !res.ok && isTransientNetworkError(res.message)
     );
 
-    if (error) {
-      return {
-        ok: false,
-        message: `同步至 Supabase 失敗：${error.message}`,
-      };
-    }
-
-    return { ok: true, updatedAt };
+    return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : '未知網路錯誤';
     return {
