@@ -1,9 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Loader2, RefreshCw, X } from 'lucide-react';
 import {
   DEFAULT_STUDENT_PROFILE,
   INITIAL_COURSES,
   INITIAL_SCHEDULED_IDS,
 } from './data/mockData';
+import {
+  type CoursePlanPayload,
+  isSupabaseConfigured,
+  loadCoursePlan,
+  saveCoursePlan,
+} from './lib/supabase';
 import { Course, FilterState, RoleMode } from './types/course';
 import {
   checkCourseEligibility,
@@ -53,6 +60,19 @@ export default function App() {
   const [showWeekend, setShowWeekend] = useState(false);
   const [showNightPeriods, setShowNightPeriods] = useState(false);
 
+  // Supabase 載入與同步狀態
+  const [isLoadingPlan, setIsLoadingPlan] = useState(true);
+  const [isSavingPlan, setIsSavingPlan] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{
+    type: 'error' | 'warning';
+    message: string;
+    canRetryLoad?: boolean;
+    canRetrySave?: boolean;
+  } | null>(null);
+  const canWriteRemoteRef = useRef(false);
+  const pendingPayloadRef = useRef<CoursePlanPayload | null>(null);
+  const saveSeqRef = useRef(0);
+
   const [alertMessage, setAlertMessage] = useState<{
     type: 'error' | 'warning' | 'info';
     title: string;
@@ -100,6 +120,146 @@ export default function App() {
       ),
     [courses, filters, scheduledCourses, studentProfile.department]
   );
+
+  const buildPlanPayload = useCallback(
+    (overrides?: Partial<CoursePlanPayload>): CoursePlanPayload => ({
+      semester: overrides?.semester ?? semester,
+      courses: overrides?.courses ?? courses,
+      scheduledIds: overrides?.scheduledIds ?? scheduledIds,
+      showWeekend: overrides?.showWeekend ?? showWeekend,
+      showNightPeriods: overrides?.showNightPeriods ?? showNightPeriods,
+    }),
+    [semester, courses, scheduledIds, showWeekend, showNightPeriods]
+  );
+
+  const persistPlan = useCallback(async (payload: CoursePlanPayload) => {
+    pendingPayloadRef.current = payload;
+
+    if (!isSupabaseConfigured) {
+      setSyncNotice({
+        type: 'warning',
+        message:
+          '尚未設定 Supabase 環境變數（VITE_SUPABASE_URL 與 VITE_SUPABASE_PUBLISHABLE_KEY），變更僅暫存於本機畫面。',
+      });
+      return;
+    }
+
+    if (!canWriteRemoteRef.current) {
+      setSyncNotice({
+        type: 'error',
+        message:
+          '尚未成功載入雲端課表，為避免覆蓋 Supabase 既有資料，本次變更未自動同步。請先點選「重新載入」。',
+        canRetryLoad: true,
+        canRetrySave: false,
+      });
+      return;
+    }
+
+    const seq = ++saveSeqRef.current;
+    setIsSavingPlan(true);
+    const result = await saveCoursePlan(payload);
+    if (seq !== saveSeqRef.current) return;
+    setIsSavingPlan(false);
+
+    if (!result.ok) {
+      setSyncNotice({
+        type: result.unconfigured ? 'warning' : 'error',
+        message: result.message,
+        canRetrySave: !result.unconfigured,
+      });
+      return;
+    }
+
+    pendingPayloadRef.current = null;
+    setSyncNotice(null);
+  }, []);
+
+  const hydrateFromSupabase = useCallback(async (isActive?: () => boolean) => {
+    setIsLoadingPlan(true);
+    setSyncNotice(null);
+    canWriteRemoteRef.current = false;
+
+    const result = await loadCoursePlan();
+    if (isActive && !isActive()) return;
+
+    if (result.status === 'ok') {
+      setSemester(result.payload.semester);
+      setCourses(result.payload.courses);
+      setScheduledIds(result.payload.scheduledIds);
+      setShowWeekend(Boolean(result.payload.showWeekend));
+      setShowNightPeriods(Boolean(result.payload.showNightPeriods));
+      canWriteRemoteRef.current = true;
+      pendingPayloadRef.current = null;
+      setSyncNotice(null);
+      setIsLoadingPlan(false);
+      return;
+    }
+
+    if (result.status === 'empty') {
+      const seedPayload: CoursePlanPayload = {
+        semester: '115學年度 第1學期',
+        courses: INITIAL_COURSES,
+        scheduledIds: INITIAL_SCHEDULED_IDS,
+        showWeekend: false,
+        showNightPeriods: false,
+      };
+      setSemester(seedPayload.semester);
+      setCourses(seedPayload.courses);
+      setScheduledIds(seedPayload.scheduledIds);
+      setShowWeekend(false);
+      setShowNightPeriods(false);
+      canWriteRemoteRef.current = true;
+
+      const seedResult = await saveCoursePlan(seedPayload);
+      if (isActive && !isActive()) return;
+
+      if (!seedResult.ok) {
+        pendingPayloadRef.current = seedPayload;
+        setSyncNotice({
+          type: 'error',
+          message: `資料庫目前為空，已載入預設資料，但初始化寫入 Supabase 失敗：${seedResult.message}`,
+          canRetrySave: !seedResult.unconfigured,
+        });
+      }
+      setIsLoadingPlan(false);
+      return;
+    }
+
+    // unconfigured 或 error：保留預設 mockData，不自動覆寫遠端
+    setCourses(INITIAL_COURSES);
+    setScheduledIds(INITIAL_SCHEDULED_IDS);
+    setSyncNotice({
+      type: result.status === 'unconfigured' ? 'warning' : 'error',
+      message: result.message,
+      canRetryLoad: result.status === 'error',
+    });
+    setIsLoadingPlan(false);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void hydrateFromSupabase(() => active);
+    return () => {
+      active = false;
+    };
+  }, [hydrateFromSupabase]);
+
+  const handleSemesterChange = (nextSemester: string) => {
+    setSemester(nextSemester);
+    void persistPlan(buildPlanPayload({ semester: nextSemester }));
+  };
+
+  const handleToggleWeekend = () => {
+    const next = !showWeekend;
+    setShowWeekend(next);
+    void persistPlan(buildPlanPayload({ showWeekend: next }));
+  };
+
+  const handleToggleNightPeriods = () => {
+    const next = !showNightPeriods;
+    setShowNightPeriods(next);
+    void persistPlan(buildPlanPayload({ showNightPeriods: next }));
+  };
 
   const handleFilterChange = (next: Partial<FilterState>) => {
     setFilters((prev) => ({ ...prev, ...next }));
@@ -155,13 +315,24 @@ export default function App() {
 
     // 3. 正常加入或候補加入
     const nextCredits = totalCredits + course.credits;
-    setScheduledIds((prev) => [...prev, course.id]);
-    if (course.schedule.some((s) => s.day === 6 || s.day === 7)) {
-      setShowWeekend(true);
+    const nextScheduledIds = [...scheduledIds, course.id];
+    const nextShowWeekend =
+      showWeekend || course.schedule.some((s) => s.day === 6 || s.day === 7);
+    const nextShowNightPeriods =
+      showNightPeriods || course.schedule.some((s) => s.periods.some((p) => p >= 11));
+
+    setScheduledIds(nextScheduledIds);
+    if (nextShowWeekend !== showWeekend) setShowWeekend(nextShowWeekend);
+    if (nextShowNightPeriods !== showNightPeriods) {
+      setShowNightPeriods(nextShowNightPeriods);
     }
-    if (course.schedule.some((s) => s.periods.some((p) => p >= 11))) {
-      setShowNightPeriods(true);
-    }
+    void persistPlan(
+      buildPlanPayload({
+        scheduledIds: nextScheduledIds,
+        showWeekend: nextShowWeekend,
+        showNightPeriods: nextShowNightPeriods,
+      })
+    );
 
     if (nextCredits > studentProfile.maxCredits) {
       setAlertMessage({
@@ -202,13 +373,26 @@ export default function App() {
     if (!prereqDraftConfirmCourse) return;
     const target = prereqDraftConfirmCourse;
     const nextCredits = totalCredits + target.credits;
-    setScheduledIds((prev) => [...prev, target.id]);
-    if (target.schedule.some((s) => s.day === 6 || s.day === 7)) {
-      setShowWeekend(true);
+    const nextScheduledIds = scheduledIds.includes(target.id)
+      ? scheduledIds
+      : [...scheduledIds, target.id];
+    const nextShowWeekend =
+      showWeekend || target.schedule.some((s) => s.day === 6 || s.day === 7);
+    const nextShowNightPeriods =
+      showNightPeriods || target.schedule.some((s) => s.periods.some((p) => p >= 11));
+
+    setScheduledIds(nextScheduledIds);
+    if (nextShowWeekend !== showWeekend) setShowWeekend(nextShowWeekend);
+    if (nextShowNightPeriods !== showNightPeriods) {
+      setShowNightPeriods(nextShowNightPeriods);
     }
-    if (target.schedule.some((s) => s.periods.some((p) => p >= 11))) {
-      setShowNightPeriods(true);
-    }
+    void persistPlan(
+      buildPlanPayload({
+        scheduledIds: nextScheduledIds,
+        showWeekend: nextShowWeekend,
+        showNightPeriods: nextShowNightPeriods,
+      })
+    );
     setAlertMessage({
       type: nextCredits > studentProfile.maxCredits ? 'error' : 'warning',
       title: `已暫存至待確認草稿：「${target.code} ${target.name}」`,
@@ -228,7 +412,9 @@ export default function App() {
     }
     const removed = courses.find((c) => c.id === courseId);
     const nextCredits = Math.max(0, totalCredits - (removed?.credits ?? 0));
-    setScheduledIds((prev) => prev.filter((id) => id !== courseId));
+    const nextScheduledIds = scheduledIds.filter((id) => id !== courseId);
+    setScheduledIds(nextScheduledIds);
+    void persistPlan(buildPlanPayload({ scheduledIds: nextScheduledIds }));
     if (nextCredits > studentProfile.maxCredits) {
       setAlertMessage({
         type: 'error',
@@ -253,6 +439,7 @@ export default function App() {
   const handleClearAllConfirmed = () => {
     setScheduledIds([]);
     setIsClearConfirmOpen(false);
+    void persistPlan(buildPlanPayload({ scheduledIds: [] }));
     setAlertMessage({
       type: 'info',
       title: '已清空週課表',
@@ -271,23 +458,34 @@ export default function App() {
 
   // 管理者操作處理
   const handleAdminAddCourse = (newCourse: Course) => {
-    setCourses((prev) => [newCourse, ...prev]);
+    const nextCourses = [newCourse, ...courses];
+    setCourses(nextCourses);
+    void persistPlan(buildPlanPayload({ courses: nextCourses }));
   };
 
   const handleAdminUpdateCourse = (updated: Course) => {
-    setCourses((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    const nextCourses = courses.map((c) => (c.id === updated.id ? updated : c));
+    setCourses(nextCourses);
+    void persistPlan(buildPlanPayload({ courses: nextCourses }));
   };
 
   const handleAdminDeleteConfirmed = () => {
     if (!courseToDelete) return;
     const idToRemove = courseToDelete.id;
-    setCourses((prev) => prev.filter((c) => c.id !== idToRemove));
-    setScheduledIds((prev) => prev.filter((id) => id !== idToRemove));
+    const nextCourses = courses.filter((c) => c.id !== idToRemove);
+    const nextScheduledIds = scheduledIds.filter((id) => id !== idToRemove);
+    setCourses(nextCourses);
+    setScheduledIds(nextScheduledIds);
     setCourseToDelete(null);
+    void persistPlan(
+      buildPlanPayload({ courses: nextCourses, scheduledIds: nextScheduledIds })
+    );
   };
 
   const handleBatchImportCourses = (imported: Course[]) => {
-    setCourses((prev) => [...imported, ...prev]);
+    const nextCourses = [...imported, ...courses];
+    setCourses(nextCourses);
+    void persistPlan(buildPlanPayload({ courses: nextCourses }));
   };
 
   const printDays = showWeekend ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5];
@@ -299,7 +497,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <TopNav
         semester={semester}
-        onSemesterChange={setSemester}
+        onSemesterChange={handleSemesterChange}
         totalCredits={totalCredits}
         scheduledCount={scheduledCourses.length}
         roleMode={roleMode}
@@ -330,8 +528,95 @@ export default function App() {
         }}
       />
 
-      <main className="no-print flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {isLoggedIn && roleMode === 'admin' ? (
+      <main className="no-print flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
+        {syncNotice && (
+          <div
+            role="alert"
+            className={`px-4 py-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-3 ${
+              syncNotice.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  syncNotice.type === 'error' ? 'text-red-600' : 'text-amber-600'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="leading-relaxed">{syncNotice.message}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {syncNotice.canRetryLoad && (
+                <button
+                  type="button"
+                  onClick={() => void hydrateFromSupabase()}
+                  disabled={isLoadingPlan}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium bg-white border border-slate-300 rounded-md text-slate-800 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>重新載入</span>
+                </button>
+              )}
+              {syncNotice.canRetrySave && pendingPayloadRef.current && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pendingPayloadRef.current) {
+                      void persistPlan(pendingPayloadRef.current);
+                    }
+                  }}
+                  disabled={isSavingPlan}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium bg-[#0F294A] text-white rounded-md hover:bg-[#1E3A5F] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>重試同步</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSyncNotice(null)}
+                aria-label="關閉同步提示"
+                className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isSavingPlan && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-3.5 py-2 rounded-md bg-blue-50 border border-blue-200 text-[#0F294A] text-xs inline-flex items-center gap-2"
+          >
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+            <span>正在同步課程與課表變更至 Supabase…</span>
+          </div>
+        )}
+
+        {isLoadingPlan ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-white border border-slate-200 rounded-lg py-20 px-6 flex flex-col items-center justify-center gap-3 text-center"
+          >
+            <Loader2
+              className="w-6 h-6 text-[#0F294A] animate-spin"
+              aria-hidden="true"
+            />
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                正在載入課程與課表資料…
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                正在從 Supabase 讀取最新設定，請稍候。
+              </p>
+            </div>
+          </div>
+        ) : isLoggedIn && roleMode === 'admin' ? (
           <AdminWorkspace
             courses={courses}
             isLoggedIn={isLoggedIn}
@@ -359,9 +644,9 @@ export default function App() {
             scheduledCourses={scheduledCourses}
             studentProfile={studentProfile}
             showWeekend={showWeekend}
-            onToggleWeekend={() => setShowWeekend((v) => !v)}
+            onToggleWeekend={handleToggleWeekend}
             showNightPeriods={showNightPeriods}
-            onToggleNightPeriods={() => setShowNightPeriods((v) => !v)}
+            onToggleNightPeriods={handleToggleNightPeriods}
             onAddCourse={handleAddCourse}
             onRemoveCourse={handleRemoveCourse}
             onRequestClearAll={() => setIsClearConfirmOpen(true)}
@@ -379,7 +664,9 @@ export default function App() {
             國立臺北護理健康大學 · 北護智慧課程預選與規劃系統（前端功能原型）
           </span>
           <span>
-            系統使用模擬課程與 e-Portfolio 資料運作，未連線真實校務資料庫
+            {isSupabaseConfigured
+              ? '已啟用 Supabase course_plans 資料表同步（mockData 作為初始預設值）'
+              : '尚未設定 Supabase 環境變數，目前使用模擬預設資料運作'}
           </span>
         </div>
       </footer>
