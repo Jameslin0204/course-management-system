@@ -26,8 +26,27 @@ function parseSafeSupabaseUrl(value: unknown): string {
 }
 
 const supabaseUrl = parseSafeSupabaseUrl(rawSupabaseUrl);
-const supabasePublishableKey =
+const rawKeyTrimmed =
   typeof rawSupabaseKey === 'string' ? rawSupabaseKey.trim() : '';
+const hasValidKeyChars = /^[\x21-\x7E]+$/.test(rawKeyTrimmed);
+const supabasePublishableKey = hasValidKeyChars ? rawKeyTrimmed : '';
+
+const envConfigError: string | null = (() => {
+  const hasAnyRaw =
+    (typeof rawSupabaseUrl === 'string' && rawSupabaseUrl.trim().length > 0) ||
+    rawKeyTrimmed.length > 0;
+  if (!hasAnyRaw) return null;
+  if (!supabaseUrl) {
+    return 'VITE_SUPABASE_URL 格式無效，請確認為完整的 https://<project-ref>.supabase.co 網址且未包含多餘引號或空白。';
+  }
+  if (!rawKeyTrimmed) {
+    return '尚未設定 VITE_SUPABASE_PUBLISHABLE_KEY，請檢查環境變數設定。';
+  }
+  if (!hasValidKeyChars) {
+    return 'VITE_SUPABASE_PUBLISHABLE_KEY 含有無效字元（如空白、換行或全形字元），請重新貼上金鑰。';
+  }
+  return null;
+})();
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl && supabasePublishableKey
@@ -63,16 +82,19 @@ export type SaveCoursePlanResult =
 
 let inflightLoadPromise: Promise<LoadCoursePlanResult> | null = null;
 
-async function executeLoadCoursePlan(): Promise<LoadCoursePlanResult> {
-  const client = supabase;
-  if (!client) {
-    return {
-      status: 'unconfigured',
-      message:
-        '尚未設定 Supabase 環境變數（VITE_SUPABASE_URL 與 VITE_SUPABASE_PUBLISHABLE_KEY），目前以預設模擬資料離線運作。',
-    };
-  }
+const DELAYED_RETRY_MS = 1200;
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+async function runSingleLoadAttempt(
+  client: SupabaseClient
+): Promise<LoadCoursePlanResult> {
   try {
     const { data, error } = await client
       .from(COURSE_PLANS_TABLE)
@@ -115,6 +137,38 @@ async function executeLoadCoursePlan(): Promise<LoadCoursePlanResult> {
       isTransient: isTransientNetworkError(err),
     };
   }
+}
+
+async function executeLoadCoursePlan(): Promise<LoadCoursePlanResult> {
+  if (envConfigError) {
+    return {
+      status: 'error',
+      message: envConfigError,
+      isTransient: false,
+    };
+  }
+
+  const client = supabase;
+  if (!client) {
+    return {
+      status: 'unconfigured',
+      message:
+        '尚未設定 Supabase 環境變數（VITE_SUPABASE_URL 與 VITE_SUPABASE_PUBLISHABLE_KEY），目前以預設模擬資料離線運作。',
+    };
+  }
+
+  const firstAttempt = await runSingleLoadAttempt(client);
+  if (
+    firstAttempt.status === 'error' &&
+    firstAttempt.isTransient &&
+    !isBrowserOffline()
+  ) {
+    // 避開首秒（0–1000ms）連發，僅延遲重試一次以吸收冷啟動 DNS 抖動
+    await sleep(DELAYED_RETRY_MS);
+    return runSingleLoadAttempt(client);
+  }
+
+  return firstAttempt;
 }
 
 export async function loadCoursePlan(): Promise<LoadCoursePlanResult> {

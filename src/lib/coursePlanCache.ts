@@ -28,9 +28,6 @@ const TRANSIENT_NETWORK_PATTERN =
   /failed to fetch|err_name_not_resolved|err_network|networkerror|load failed/i;
 
 export function isTransientNetworkError(message: unknown): boolean {
-  if (message instanceof TypeError) {
-    return true;
-  }
   if (typeof message === 'string') {
     return TRANSIENT_NETWORK_PATTERN.test(message);
   }

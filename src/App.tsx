@@ -90,6 +90,7 @@ export default function App() {
   const [syncNotice, setSyncNotice] = useState<{
     type: 'error' | 'warning';
     message: string;
+    detail?: string;
     canRetryLoad?: boolean;
     canRetrySave?: boolean;
   } | null>(null);
@@ -196,6 +197,7 @@ export default function App() {
         message: transient
           ? '目前無法連線雲端同步（變更暫存於本機畫面），恢復連線後可按「重試同步」。'
           : result.message,
+        detail: transient ? result.message : undefined,
         canRetrySave: !result.unconfigured,
       });
       return;
@@ -256,6 +258,7 @@ export default function App() {
           message: transient
             ? '資料庫目前為空，暫以預設資料顯示；目前無法連線雲端同步，可稍後按「重試同步」。'
             : `資料庫目前為空，已載入預設資料，但初始化寫入 Supabase 失敗：${seedResult.message}`,
+          detail: transient ? seedResult.message : undefined,
           canRetrySave: !seedResult.unconfigured,
         });
       } else {
@@ -287,6 +290,7 @@ export default function App() {
           ? '目前無法連線雲端同步（已顯示本機快取），可按重新載入'
           : '目前無法連線雲端同步（已顯示預設資料），可按重新載入'
         : result.message,
+      detail: transient ? result.message : undefined,
       canRetryLoad: true,
     });
     setIsLoadingPlan(false);
@@ -606,7 +610,14 @@ export default function App() {
                 }`}
                 aria-hidden="true"
               />
-              <span className="leading-relaxed">{syncNotice.message}</span>
+              <div className="leading-relaxed space-y-0.5 min-w-0">
+                <p>{syncNotice.message}</p>
+                {syncNotice.detail && (
+                  <p className="text-[11px] opacity-80 font-mono break-all">
+                    詳細原因：{syncNotice.detail}
+                  </p>
+                )}
+              </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {syncNotice.canRetryLoad && (
