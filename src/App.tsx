@@ -13,12 +13,11 @@ import {
 } from './lib/coursePlanCache';
 import {
   type CoursePlanPayload,
-  deleteCourseFromSupabase,
-  isSupabaseConfigured,
+  deleteCourseFromApi,
   loadCoursePlan,
   seedCoursesFromInitial,
-  upsertCoursesToSupabase,
-} from './lib/supabase';
+  upsertCoursesToApi,
+} from './lib/coursesApi';
 import { Course, FilterState, RoleMode } from './types/course';
 import {
   checkCourseEligibility,
@@ -86,7 +85,7 @@ export default function App() {
     Boolean(cachedSnapshot?.payload.showNightPeriods)
   );
 
-  // Supabase 背景同步狀態（快取優先，不阻斷首屏呈現）
+  // /api/courses 背景同步狀態（快取優先，不阻斷首屏呈現）
   const [isLoadingPlan, setIsLoadingPlan] = useState(false);
   const [isSavingPlan, setIsSavingPlan] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{
@@ -197,20 +196,11 @@ export default function App() {
       pendingAdminActionRef.current = action;
       persistLocalPlan(nextLocalPayload);
 
-      if (!isSupabaseConfigured) {
-        setSyncNotice({
-          type: 'warning',
-          message:
-            '尚未設定 Supabase 環境變數，課程變更已暫存於本機快取，未寫入雲端資料庫。',
-        });
-        return;
-      }
-
       if (!canWriteRemoteRef.current && action.kind !== 'seed') {
         setSyncNotice({
           type: 'warning',
           message:
-            '尚未成功連線讀取雲端 courses 資料表，課程變更暫存於本機快取。請先按「重新載入」。',
+            '尚未成功連線讀取雲端課程 API（/api/courses），課程變更暫存於本機快取。請先按「重新載入」。',
           canRetryLoad: true,
         });
         return;
@@ -223,8 +213,8 @@ export default function App() {
         action.kind === 'seed'
           ? await seedCoursesFromInitial(INITIAL_COURSES)
           : action.kind === 'delete'
-          ? await deleteCourseFromSupabase(action.courseId)
-          : await upsertCoursesToSupabase(action.courses);
+          ? await deleteCourseFromApi(action.courseId)
+          : await upsertCoursesToApi(action.courses);
 
       if (!isMountedRef.current || seq !== saveSeqRef.current) return;
       setIsSavingPlan(false);
@@ -233,12 +223,12 @@ export default function App() {
         const transient =
           result.isTransient || isTransientNetworkError(result.message);
         setSyncNotice({
-          type: result.unconfigured || transient ? 'warning' : 'error',
+          type: transient ? 'warning' : 'error',
           message: transient
             ? '目前無法連線雲端同步（變更已暫存於本機快取），恢復連線後可按「重試同步」。'
             : result.message,
           detail: transient ? result.message : undefined,
-          canRetrySave: !result.unconfigured,
+          canRetrySave: true,
         });
         return;
       }
@@ -252,7 +242,7 @@ export default function App() {
     [persistLocalPlan]
   );
 
-  const hydrateFromSupabase = useCallback(async () => {
+  const hydrateFromApi = useCallback(async () => {
     setIsLoadingPlan(true);
 
     const result = await loadCoursePlan();
@@ -290,19 +280,9 @@ export default function App() {
       setSyncNotice({
         type: 'warning',
         message:
-          'Supabase 的 courses 資料表目前為空（畫面暫以本機快取或預設資料顯示），可手動點選「寫入預設課程」將初始資料回填至 5 張資料表。',
+          '雲端課程資料庫（/api/courses）目前為空（畫面暫以本機快取或預設資料顯示），可手動點選「寫入預設課程」將初始資料回填至 5 張資料表。',
         canSeedInitial: true,
         canRetryLoad: true,
-      });
-      setIsLoadingPlan(false);
-      return;
-    }
-
-    if (result.status === 'unconfigured') {
-      canWriteRemoteRef.current = false;
-      setSyncNotice({
-        type: 'warning',
-        message: result.message,
       });
       setIsLoadingPlan(false);
       return;
@@ -354,8 +334,8 @@ export default function App() {
   useEffect(() => {
     if (hasStartedInitSyncRef.current) return;
     hasStartedInitSyncRef.current = true;
-    void hydrateFromSupabase();
-  }, [hydrateFromSupabase]);
+    void hydrateFromApi();
+  }, [hydrateFromApi]);
 
   const handleSemesterChange = (nextSemester: string) => {
     setSemester(nextSemester);
@@ -569,7 +549,7 @@ export default function App() {
     setIsSyncOpen(true);
   };
 
-  // 管理者操作處理：同步寫入 5 張正規化 Supabase 資料表
+  // 管理者操作處理：透過 /api/courses 同步寫入 5 張正規化資料表
   const handleAdminAddCourse = (newCourse: Course) => {
     const nextCourses = [newCourse, ...courses];
     setCourses(nextCourses);
@@ -691,7 +671,7 @@ export default function App() {
               {syncNotice.canRetryLoad && (
                 <button
                   type="button"
-                  onClick={() => void hydrateFromSupabase()}
+                  onClick={() => void hydrateFromApi()}
                   disabled={isLoadingPlan}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium bg-white border border-slate-300 rounded-md text-slate-800 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
@@ -738,7 +718,7 @@ export default function App() {
             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
             <span>
               {isSavingPlan
-                ? '正在同步課程與課表變更至 Supabase…'
+                ? '正在透過 /api/courses 同步課程變更…'
                 : '正在背景同步雲端課程與課表資料…'}
             </span>
           </div>
@@ -792,9 +772,7 @@ export default function App() {
             國立臺北護理健康大學 · 北護智慧課程預選與規劃系統（前端功能原型）
           </span>
           <span>
-            {isSupabaseConfigured
-              ? '已啟用 Supabase 5 張正規化課程資料表同步（courses 及 4 張子表，搭配本機快取）'
-              : '尚未設定 Supabase 環境變數，目前使用模擬預設資料運作'}
+            透過 /api/courses 串接 5 張正規化課程資料表（搭配本機 localStorage 快取）
           </span>
         </div>
       </footer>
