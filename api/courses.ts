@@ -7,14 +7,52 @@ import type {
   PrerequisiteRef,
   SyllabusWeek,
 } from '../src/types/course';
-import {
-  COURSE_TYPES,
-  deriveCategoryFromCourseType,
-  DIVISIONS,
-  GRADES,
-  PROGRAM_TYPES,
-  SPECIAL_COURSE_FLAGS,
-} from '../src/utils/sanitize';
+const DIVISIONS = ['日間部', '進修部日間班', '進修部夜間班', '專班', '國際生'] as const;
+const PROGRAM_TYPES = [
+  '二專',
+  '二技',
+  '二技(三年)',
+  '四技',
+  '學士後多元專長',
+  '碩士班',
+  '博士班',
+  '學士後學位學程',
+  '學士後系',
+] as const;
+const GRADES = [1, 2, 3, 4, 5, 6, 7] as const;
+const COURSE_TYPES = [
+  '通識必修(通識)',
+  '專業必修(系所)',
+  '通識選修(通識)',
+  '專業選修(系所)',
+] as const;
+const SPECIAL_COURSE_FLAGS = [
+  '遠距',
+  '磨課師',
+  '全英語授課',
+  'EMI課程',
+  '同步遠距教學',
+  '非同步遠距教學',
+  '微學分',
+  '業師協同',
+  '實習課程',
+  '服務學習',
+  '雙語課程',
+  '自主學習',
+] as const;
+
+type CourseTypeValue = (typeof COURSE_TYPES)[number];
+
+function deriveCategoryFromCourseType(
+  courseType: CourseTypeValue | string,
+  fallback?: '必修' | '選修' | '通識',
+): '必修' | '選修' | '通識' {
+  if (courseType === '通識必修(通識)') return '必修';
+  if (courseType === '專業必修(系所)') return '必修';
+  if (courseType === '通識選修(通識)') return '通識';
+  if (courseType === '專業選修(系所)') return '選修';
+  return fallback ?? '選修';
+}
 
 interface ApiRequest {
   method?: string;
