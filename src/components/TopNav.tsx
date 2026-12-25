@@ -11,6 +11,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { RoleMode, StudentProfile } from '../types/course';
+import { SEMESTER_OPTIONS } from '../utils/sanitize';
 
 interface TopNavProps {
   semester: string;
@@ -64,8 +65,11 @@ export const TopNav: React.FC<TopNavProps> = ({
                 aria-label="選擇學期"
                 className="bg-[#183861] text-white text-sm font-medium border border-white/20 rounded-md px-3 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
               >
-                <option value="115學年度 第1學期">115學年度 第1學期</option>
-                <option value="114學年度 第2學期（歷史參考）">114學年度 第2學期（歷史參考）</option>
+                {SEMESTER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -119,8 +123,11 @@ export const TopNav: React.FC<TopNavProps> = ({
             aria-label="選擇學期"
             className="bg-[#183861] text-white text-xs font-medium border border-white/20 rounded px-2.5 py-1.5 focus:outline-none"
           >
-            <option value="115學年度 第1學期">115學年度 第1學期</option>
-            <option value="114學年度 第2學期（歷史參考）">114學年度 第2學期（歷史參考）</option>
+            {SEMESTER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
           <div className="text-slate-200 whitespace-nowrap tabular-nums">
             {!isLoggedIn ? (

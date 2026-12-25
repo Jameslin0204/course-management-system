@@ -2,14 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, X } from 'lucide-react';
 import {
   DEFAULT_STUDENT_PROFILE,
+  DEMO_COURSE_ID_PREFIX,
+  DEMO_COURSES,
+  DEMO_SCHEDULED_IDS,
   INITIAL_COURSES,
-  INITIAL_SCHEDULED_IDS,
 } from './data/mockData';
 import {
   type CachedCoursePlanSnapshot,
   isTransientNetworkError,
   readCachedCoursePlan,
+  readSelectedSemester,
   writeCachedCoursePlan,
+  writeSelectedSemester,
 } from './lib/coursePlanCache';
 import {
   type CoursePlanPayload,
@@ -25,7 +29,9 @@ import {
   findScheduleConflicts,
   formatConflictOverlaps,
   formatScheduleText,
+  getSemesterLabel,
   matchesSearchAndFilters,
+  normalizeSemesterCode,
   PERIOD_TIMES,
 } from './utils/sanitize';
 import { TopNav } from './components/TopNav';
@@ -57,25 +63,35 @@ const DEFAULT_FILTERS: FilterState = {
 };
 
 export default function App() {
+  const initialSemesterRef = useRef<string | null>(null);
+  if (initialSemesterRef.current === null) {
+    initialSemesterRef.current = readSelectedSemester();
+  }
+  const initialSemester = initialSemesterRef.current;
+
   const initialCacheRef = useRef<CachedCoursePlanSnapshot | null | undefined>(
     undefined
   );
   if (initialCacheRef.current === undefined) {
-    initialCacheRef.current = readCachedCoursePlan();
+    initialCacheRef.current = readCachedCoursePlan(initialSemester);
   }
   const cachedSnapshot = initialCacheRef.current;
 
-  const [semester, setSemester] = useState(
-    cachedSnapshot?.payload.semester ?? '115學年度 第1學期'
-  );
+  const initialFallbackCourses =
+    initialSemester === 'demo' ? DEMO_COURSES : INITIAL_COURSES;
+  const initialFallbackScheduledIds =
+    initialSemester === 'demo' ? DEMO_SCHEDULED_IDS : [];
+
+  const [semester, setSemester] = useState(initialSemester);
   const [roleMode, setRoleMode] = useState<RoleMode>('student');
   const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   const [courses, setCourses] = useState<Course[]>(
-    cachedSnapshot?.payload.courses ?? INITIAL_COURSES
+    cachedSnapshot?.payload.courses ??
+      (initialSemester === 'demo' ? initialFallbackCourses : [])
   );
   const [scheduledIds, setScheduledIds] = useState<string[]>(
-    cachedSnapshot?.payload.scheduledIds ?? INITIAL_SCHEDULED_IDS
+    cachedSnapshot?.payload.scheduledIds ?? initialFallbackScheduledIds
   );
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const [showWeekend, setShowWeekend] = useState(
@@ -85,7 +101,7 @@ export default function App() {
     Boolean(cachedSnapshot?.payload.showNightPeriods)
   );
 
-  // /api/courses 背景同步狀態（快取優先，不阻斷首屏呈現）
+  // /api/courses 背景同步狀態（快取優先，依學期獨立同步）
   const [isLoadingPlan, setIsLoadingPlan] = useState(false);
   const [isSavingPlan, setIsSavingPlan] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{
@@ -97,23 +113,27 @@ export default function App() {
     canRetrySave?: boolean;
   } | null>(null);
   const hasCacheRef = useRef(Boolean(cachedSnapshot));
-  const hasStartedInitSyncRef = useRef(false);
+  const loadSeqRef = useRef(0);
   const isMountedRef = useRef(true);
   const canWriteRemoteRef = useRef(false);
   const latestCoursesRef = useRef<Course[]>(
-    cachedSnapshot?.payload.courses ?? INITIAL_COURSES
+    cachedSnapshot?.payload.courses ??
+      (initialSemester === 'demo' ? initialFallbackCourses : [])
   );
   const latestPlanStateRef = useRef<CoursePlanPayload>({
-    semester: cachedSnapshot?.payload.semester ?? '115學年度 第1學期',
-    courses: cachedSnapshot?.payload.courses ?? INITIAL_COURSES,
-    scheduledIds: cachedSnapshot?.payload.scheduledIds ?? INITIAL_SCHEDULED_IDS,
+    semester: initialSemester,
+    courses:
+      cachedSnapshot?.payload.courses ??
+      (initialSemester === 'demo' ? initialFallbackCourses : []),
+    scheduledIds:
+      cachedSnapshot?.payload.scheduledIds ?? initialFallbackScheduledIds,
     showWeekend: Boolean(cachedSnapshot?.payload.showWeekend),
     showNightPeriods: Boolean(cachedSnapshot?.payload.showNightPeriods),
   });
   const pendingAdminActionRef = useRef<
-    | { kind: 'upsert'; courses: Course[] }
-    | { kind: 'delete'; courseId: string }
-    | { kind: 'seed' }
+    | { kind: 'upsert'; courses: Course[]; semester: string }
+    | { kind: 'delete'; courseId: string; semester: string }
+    | { kind: 'seed'; semester: string }
     | null
   >(null);
   const saveSeqRef = useRef(0);
@@ -188,9 +208,9 @@ export default function App() {
   const runAdminMutation = useCallback(
     async (
       action:
-        | { kind: 'upsert'; courses: Course[] }
-        | { kind: 'delete'; courseId: string }
-        | { kind: 'seed' },
+        | { kind: 'upsert'; courses: Course[]; semester: string }
+        | { kind: 'delete'; courseId: string; semester: string }
+        | { kind: 'seed'; semester: string },
       nextLocalPayload: CoursePlanPayload
     ) => {
       pendingAdminActionRef.current = action;
@@ -211,10 +231,13 @@ export default function App() {
 
       const result =
         action.kind === 'seed'
-          ? await seedCoursesFromInitial(INITIAL_COURSES)
+          ? await seedCoursesFromInitial(
+              action.semester === 'demo' ? DEMO_COURSES : INITIAL_COURSES,
+              action.semester
+            )
           : action.kind === 'delete'
-          ? await deleteCourseFromApi(action.courseId)
-          : await upsertCoursesToApi(action.courses);
+          ? await deleteCourseFromApi(action.courseId, action.semester)
+          : await upsertCoursesToApi(action.courses, action.semester);
 
       if (!isMountedRef.current || seq !== saveSeqRef.current) return;
       setIsSavingPlan(false);
@@ -242,24 +265,37 @@ export default function App() {
     [persistLocalPlan]
   );
 
-  const hydrateFromApi = useCallback(async () => {
+  const hydrateFromApi = useCallback(async (targetSemester: string) => {
+    const code = normalizeSemesterCode(targetSemester);
+    const seq = ++loadSeqRef.current;
     setIsLoadingPlan(true);
 
-    const result = await loadCoursePlan();
-    if (!isMountedRef.current) return;
+    const result = await loadCoursePlan(code);
+    if (!isMountedRef.current || seq !== loadSeqRef.current) return;
 
     if (result.status === 'ok') {
       const validIds = new Set(result.courses.map((c) => c.id));
+      const cachedForSem = readCachedCoursePlan(code);
       const currentPlan = latestPlanStateRef.current;
-      const mergedScheduledIds = currentPlan.scheduledIds.filter((id) =>
-        validIds.has(id)
+      const baseScheduledIds =
+        currentPlan.semester === code
+          ? currentPlan.scheduledIds
+          : cachedForSem?.payload.scheduledIds ?? [];
+      const mergedScheduledIds = baseScheduledIds.filter(
+        (id) => validIds.has(id) && (code === 'demo' || !id.startsWith(DEMO_COURSE_ID_PREFIX))
       );
       const nextPayload: CoursePlanPayload = {
-        semester: currentPlan.semester,
+        semester: code,
         courses: result.courses,
         scheduledIds: mergedScheduledIds,
-        showWeekend: currentPlan.showWeekend,
-        showNightPeriods: currentPlan.showNightPeriods,
+        showWeekend:
+          currentPlan.semester === code
+            ? currentPlan.showWeekend
+            : Boolean(cachedForSem?.payload.showWeekend),
+        showNightPeriods:
+          currentPlan.semester === code
+            ? currentPlan.showNightPeriods
+            : Boolean(cachedForSem?.payload.showNightPeriods),
       };
 
       setCourses(result.courses);
@@ -270,25 +306,72 @@ export default function App() {
       hasCacheRef.current = true;
       canWriteRemoteRef.current = true;
       pendingAdminActionRef.current = null;
-      setSyncNotice(null);
+      setSyncNotice(
+        result.semesterColumnMissing
+          ? {
+              type: 'warning',
+              message:
+                '資料庫 courses 尚未新增 semester 欄位（目前以 1151 相容模式讀取既有資料）。請執行 sql/neon_add_semester_and_demo.sql 以完整啟用多學期隔離。',
+              canRetryLoad: true,
+            }
+          : null
+      );
       setIsLoadingPlan(false);
       return;
     }
 
     if (result.status === 'empty') {
+      if (result.semesterColumnMissing) {
+        canWriteRemoteRef.current = false;
+        const fallbackCourses = code === 'demo' ? DEMO_COURSES : [];
+        const fallbackScheduled = code === 'demo' ? DEMO_SCHEDULED_IDS : [];
+        setCourses(fallbackCourses);
+        setScheduledIds(fallbackScheduled);
+        latestCoursesRef.current = fallbackCourses;
+        latestPlanStateRef.current = {
+          ...latestPlanStateRef.current,
+          semester: code,
+          courses: fallbackCourses,
+          scheduledIds: fallbackScheduled,
+        };
+        setSyncNotice({
+          type: 'warning',
+          message:
+            code === 'demo'
+              ? '資料庫 courses 尚未新增 semester 欄位，目前先以內建示範課程（demo-）預覽。請執行 sql/neon_add_semester_and_demo.sql 安全補齊欄位與匯入示範資料（不會影響既有 1151 資料）。'
+              : '資料庫 courses 尚未新增 semester 欄位，為避免混入 1151 資料，此學期暫顯示空白。請先執行 sql/neon_add_semester_and_demo.sql。',
+          canRetryLoad: true,
+        });
+        setIsLoadingPlan(false);
+        return;
+      }
+
       canWriteRemoteRef.current = true;
+      const nextCourses = code === 'demo' ? DEMO_COURSES : [];
+      const nextScheduled = code === 'demo' ? DEMO_SCHEDULED_IDS : [];
+      setCourses(nextCourses);
+      setScheduledIds(nextScheduled);
+      latestCoursesRef.current = nextCourses;
+      latestPlanStateRef.current = {
+        ...latestPlanStateRef.current,
+        semester: code,
+        courses: nextCourses,
+        scheduledIds: nextScheduled,
+      };
       setSyncNotice({
         type: 'warning',
         message:
-          '雲端課程資料庫（/api/courses）目前為空（畫面暫以本機快取或預設資料顯示），可手動點選「寫入預設課程」將初始資料回填至 5 張資料表。',
-        canSeedInitial: true,
+          code === 'demo'
+            ? '資料庫中尚無「示範」（demo）學期資料，目前暫以內建示範課程預覽。可點選「寫入示範課程」以 demo- 前綴安全匯入（不會影響 1151 資料）。'
+            : `雲端課程資料庫（${getSemesterLabel(code)}）目前尚無課程資料。`,
+        canSeedInitial: code === 'demo',
         canRetryLoad: true,
       });
       setIsLoadingPlan(false);
       return;
     }
 
-    // error：保留目前畫面與 localStorage 快取，不要紅框整頁卡死
+    // error：保留目前學期快取，絕不混入其他學期或阻斷整頁
     canWriteRemoteRef.current = false;
     const transient =
       result.isTransient || isTransientNetworkError(result.message);
@@ -297,7 +380,9 @@ export default function App() {
       message: transient
         ? hasCacheRef.current
           ? '目前無法連線雲端同步（已顯示本機快取），可按重新載入'
-          : '目前無法連線雲端同步（已顯示預設資料），可按重新載入'
+          : code === 'demo'
+          ? '目前無法連線雲端同步（已顯示內建示範資料），可按重新載入'
+          : '目前無法連線雲端同步，可按重新載入'
         : result.message,
       detail: transient ? result.message : undefined,
       canRetryLoad: true,
@@ -306,23 +391,27 @@ export default function App() {
   }, []);
 
   const handleManualSeedCourses = useCallback(async () => {
-    const validIds = new Set(INITIAL_COURSES.map((c) => c.id));
+    const code = normalizeSemesterCode(semester);
+    const seedList = code === 'demo' ? DEMO_COURSES : INITIAL_COURSES;
+    const defaultIds = code === 'demo' ? DEMO_SCHEDULED_IDS : [];
+    const validIds = new Set(seedList.map((c) => c.id));
     const currentPlan = latestPlanStateRef.current;
+    const filteredExisting = currentPlan.scheduledIds.filter((id) =>
+      validIds.has(id)
+    );
     const nextScheduledIds =
-      currentPlan.scheduledIds.filter((id) => validIds.has(id)).length > 0
-        ? currentPlan.scheduledIds.filter((id) => validIds.has(id))
-        : INITIAL_SCHEDULED_IDS;
+      filteredExisting.length > 0 ? filteredExisting : defaultIds;
     const seedPayload: CoursePlanPayload = {
-      semester: currentPlan.semester,
-      courses: INITIAL_COURSES,
+      semester: code,
+      courses: seedList,
       scheduledIds: nextScheduledIds,
       showWeekend: currentPlan.showWeekend,
       showNightPeriods: currentPlan.showNightPeriods,
     };
-    setCourses(INITIAL_COURSES);
+    setCourses(seedList);
     setScheduledIds(nextScheduledIds);
-    await runAdminMutation({ kind: 'seed' }, seedPayload);
-  }, [runAdminMutation]);
+    await runAdminMutation({ kind: 'seed', semester: code }, seedPayload);
+  }, [runAdminMutation, semester]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -332,14 +421,50 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (hasStartedInitSyncRef.current) return;
-    hasStartedInitSyncRef.current = true;
-    void hydrateFromApi();
-  }, [hydrateFromApi]);
+    void hydrateFromApi(semester);
+  }, [semester, hydrateFromApi]);
 
   const handleSemesterChange = (nextSemester: string) => {
-    setSemester(nextSemester);
-    persistLocalPlan(buildPlanPayload({ semester: nextSemester }));
+    const code = normalizeSemesterCode(nextSemester);
+    if (code === semester) return;
+
+    const cachedTarget = readCachedCoursePlan(code);
+    const nextCourses =
+      cachedTarget?.payload.courses ?? (code === 'demo' ? DEMO_COURSES : []);
+    // 切換至不同學期時，一律清掉殘留的示範預排 ID（demo-），並只保留該學期自身合法 ID
+    const validTargetIds = new Set(nextCourses.map((c) => c.id));
+    const rawTargetScheduled =
+      cachedTarget?.payload.scheduledIds ??
+      (code === 'demo' ? DEMO_SCHEDULED_IDS : []);
+    const nextScheduledIds = rawTargetScheduled.filter(
+      (id) =>
+        validTargetIds.has(id) &&
+        (code === 'demo' || !id.startsWith(DEMO_COURSE_ID_PREFIX))
+    );
+    const nextShowWeekend = Boolean(cachedTarget?.payload.showWeekend);
+    const nextShowNightPeriods = Boolean(cachedTarget?.payload.showNightPeriods);
+
+    hasCacheRef.current = Boolean(cachedTarget);
+    canWriteRemoteRef.current = false;
+    pendingAdminActionRef.current = null;
+    latestCoursesRef.current = nextCourses;
+    latestPlanStateRef.current = {
+      semester: code,
+      courses: nextCourses,
+      scheduledIds: nextScheduledIds,
+      showWeekend: nextShowWeekend,
+      showNightPeriods: nextShowNightPeriods,
+    };
+
+    writeSelectedSemester(code);
+    setSemester(code);
+    setCourses(nextCourses);
+    setScheduledIds(nextScheduledIds);
+    setShowWeekend(nextShowWeekend);
+    setShowNightPeriods(nextShowNightPeriods);
+    setAlertMessage(null);
+    setSyncNotice(null);
+    setSyllabusCourse(null);
   };
 
   const handleToggleWeekend = () => {
@@ -549,21 +674,32 @@ export default function App() {
     setIsSyncOpen(true);
   };
 
-  // 管理者操作處理：透過 /api/courses 同步寫入 5 張正規化資料表
+  // 管理者操作處理：透過 /api/courses 依目前學期同步寫入 5 張正規化資料表
+  const ensureSemesterCourse = (course: Course): Course => ({
+    ...course,
+    id:
+      semester === 'demo' && !course.id.startsWith(DEMO_COURSE_ID_PREFIX)
+        ? `${DEMO_COURSE_ID_PREFIX}${course.id}`
+        : course.id,
+    semester,
+  });
+
   const handleAdminAddCourse = (newCourse: Course) => {
-    const nextCourses = [newCourse, ...courses];
+    const scoped = ensureSemesterCourse(newCourse);
+    const nextCourses = [scoped, ...courses];
     setCourses(nextCourses);
     void runAdminMutation(
-      { kind: 'upsert', courses: [newCourse] },
+      { kind: 'upsert', courses: [scoped], semester },
       buildPlanPayload({ courses: nextCourses })
     );
   };
 
   const handleAdminUpdateCourse = (updated: Course) => {
-    const nextCourses = courses.map((c) => (c.id === updated.id ? updated : c));
+    const scoped = ensureSemesterCourse(updated);
+    const nextCourses = courses.map((c) => (c.id === scoped.id ? scoped : c));
     setCourses(nextCourses);
     void runAdminMutation(
-      { kind: 'upsert', courses: [updated] },
+      { kind: 'upsert', courses: [scoped], semester },
       buildPlanPayload({ courses: nextCourses })
     );
   };
@@ -577,16 +713,17 @@ export default function App() {
     setScheduledIds(nextScheduledIds);
     setCourseToDelete(null);
     void runAdminMutation(
-      { kind: 'delete', courseId: idToRemove },
+      { kind: 'delete', courseId: idToRemove, semester },
       buildPlanPayload({ courses: nextCourses, scheduledIds: nextScheduledIds })
     );
   };
 
   const handleBatchImportCourses = (imported: Course[]) => {
-    const nextCourses = [...imported, ...courses];
+    const scopedList = imported.map(ensureSemesterCourse);
+    const nextCourses = [...scopedList, ...courses];
     setCourses(nextCourses);
     void runAdminMutation(
-      { kind: 'upsert', courses: imported },
+      { kind: 'upsert', courses: scopedList, semester },
       buildPlanPayload({ courses: nextCourses })
     );
   };
@@ -665,13 +802,13 @@ export default function App() {
                   disabled={isSavingPlan || isLoadingPlan}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium bg-[#0F294A] text-white rounded-md hover:bg-[#1E3A5F] cursor-pointer disabled:opacity-50"
                 >
-                  <span>寫入預設課程</span>
+                  <span>{semester === 'demo' ? '寫入示範課程' : '寫入預設課程'}</span>
                 </button>
               )}
               {syncNotice.canRetryLoad && (
                 <button
                   type="button"
-                  onClick={() => void hydrateFromApi()}
+                  onClick={() => void hydrateFromApi(semester)}
                   disabled={isLoadingPlan}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium bg-white border border-slate-300 rounded-md text-slate-800 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
@@ -782,7 +919,7 @@ export default function App() {
         <div className="flex items-baseline justify-between border-b-2 border-slate-800 pb-2 mb-3">
           <div>
             <h2 className="text-lg font-bold">
-              國立臺北護理健康大學 — {semester} 預選課表
+              國立臺北護理健康大學 — {getSemesterLabel(semester)} 預選課表
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
               學生：{studentProfile.name}（{studentProfile.studentId}） ·{' '}

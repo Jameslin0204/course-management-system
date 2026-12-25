@@ -7,52 +7,14 @@ import type {
   PrerequisiteRef,
   SyllabusWeek,
 } from '../src/types/course';
-const DIVISIONS = ['日間部', '進修部日間班', '進修部夜間班', '專班', '國際生'] as const;
-const PROGRAM_TYPES = [
-  '二專',
-  '二技',
-  '二技(三年)',
-  '四技',
-  '學士後多元專長',
-  '碩士班',
-  '博士班',
-  '學士後學位學程',
-  '學士後系',
-] as const;
-const GRADES = [1, 2, 3, 4, 5, 6, 7] as const;
-const COURSE_TYPES = [
-  '通識必修(通識)',
-  '專業必修(系所)',
-  '通識選修(通識)',
-  '專業選修(系所)',
-] as const;
-const SPECIAL_COURSE_FLAGS = [
-  '遠距',
-  '磨課師',
-  '全英語授課',
-  'EMI課程',
-  '同步遠距教學',
-  '非同步遠距教學',
-  '微學分',
-  '業師協同',
-  '實習課程',
-  '服務學習',
-  '雙語課程',
-  '自主學習',
-] as const;
-
-type CourseTypeValue = (typeof COURSE_TYPES)[number];
-
-function deriveCategoryFromCourseType(
-  courseType: CourseTypeValue | string,
-  fallback?: '必修' | '選修' | '通識',
-): '必修' | '選修' | '通識' {
-  if (courseType === '通識必修(通識)') return '必修';
-  if (courseType === '專業必修(系所)') return '必修';
-  if (courseType === '通識選修(通識)') return '通識';
-  if (courseType === '專業選修(系所)') return '選修';
-  return fallback ?? '選修';
-}
+import {
+  COURSE_TYPES,
+  deriveCategoryFromCourseType,
+  DIVISIONS,
+  GRADES,
+  PROGRAM_TYPES,
+  SPECIAL_COURSE_FLAGS,
+} from '../src/utils/sanitize';
 
 interface ApiRequest {
   method?: string;
@@ -69,6 +31,7 @@ interface ApiResponse {
 
 interface CourseRow {
   id: string;
+  semester?: string | null;
   code: string;
   name: string;
   credits: number | string | null;
@@ -321,6 +284,39 @@ function parseJsonBody(body: unknown): unknown {
   return body;
 }
 
+const DEFAULT_SEMESTER = '1151';
+const VALID_SEMESTER_PATTERN = /^[a-zA-Z0-9_-]{1,20}$/;
+
+function parseSemesterValue(raw: unknown): {
+  valid: boolean;
+  semester: string;
+} {
+  if (raw === undefined || raw === null || raw === '') {
+    return { valid: true, semester: DEFAULT_SEMESTER };
+  }
+  if (typeof raw !== 'string') {
+    return { valid: false, semester: DEFAULT_SEMESTER };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, semester: DEFAULT_SEMESTER };
+  }
+  if (!VALID_SEMESTER_PATTERN.test(trimmed)) {
+    return { valid: false, semester: DEFAULT_SEMESTER };
+  }
+  return { valid: true, semester: trimmed };
+}
+
+function isMissingSemesterColumnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; message?: unknown };
+  if (rec.code === '42703') return true;
+  return (
+    typeof rec.message === 'string' &&
+    /column\s+"?semester"?\s+does not exist/i.test(rec.message)
+  );
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   res.setHeader('Cache-Control', 'no-store');
 
@@ -337,14 +333,62 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   try {
     if (method === 'GET') {
-      const [
-        courseRows,
-        scheduleRows,
-        prereqRows,
-        gradingRows,
-        outlineRows,
-      ] = await Promise.all([
-        sql`
+      const parsedSemester = parseSemesterValue(getQueryParam(req, 'semester'));
+      if (!parsedSemester.valid) {
+        res.status(400).json({ error: '無效的 semester 參數格式。' });
+        return;
+      }
+      const semester = parsedSemester.semester;
+
+      let courseRows: CourseRow[] = [];
+      let semesterColumnMissing = false;
+
+      try {
+        courseRows = (await sql`
+          SELECT
+            id,
+            semester,
+            code,
+            name,
+            credits,
+            division,
+            program_type,
+            grade,
+            department,
+            category,
+            course_type,
+            instructor,
+            instructor_code,
+            class_name,
+            class_code,
+            room,
+            capacity,
+            enrolled,
+            waitlist_count,
+            special_flags,
+            syllabus_objectives,
+            syllabus_textbook,
+            syllabus_evaluation_note
+          FROM courses
+          WHERE semester = ${semester}
+          ORDER BY code ASC
+        `) as unknown as CourseRow[];
+      } catch (err) {
+        if (!isMissingSemesterColumnError(err)) {
+          throw err;
+        }
+        // Fallback：尚未執行 sql/neon_add_semester_and_demo.sql 時，僅 1151 相容回傳既有資料，避免把 1151 混入 demo 或 1142
+        semesterColumnMissing = true;
+        if (semester !== DEFAULT_SEMESTER) {
+          res.status(200).json({
+            semester,
+            courses: [],
+            semesterColumnMissing: true,
+            updatedAt: new Date().toISOString(),
+          });
+          return;
+        }
+        courseRows = (await sql`
           SELECT
             id,
             code,
@@ -370,24 +414,44 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             syllabus_evaluation_note
           FROM courses
           ORDER BY code ASC
-        ` as unknown as Promise<CourseRow[]>,
-        sql`
-          SELECT course_id, day, periods
-          FROM course_schedules
-        ` as unknown as Promise<ScheduleRow[]>,
-        sql`
-          SELECT course_id, prereq_code, prereq_name
-          FROM course_prerequisites
-        ` as unknown as Promise<PrerequisiteRow[]>,
-        sql`
-          SELECT course_id, label, weight
-          FROM course_gradings
-        ` as unknown as Promise<GradingRow[]>,
-        sql`
-          SELECT course_id, week, topic
-          FROM course_weekly_outlines
-        ` as unknown as Promise<WeeklyOutlineRow[]>,
-      ]);
+        `) as unknown as CourseRow[];
+      }
+
+      if (courseRows.length === 0) {
+        res.status(200).json({
+          semester,
+          courses: [],
+          ...(semesterColumnMissing ? { semesterColumnMissing: true } : {}),
+          updatedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const courseIds = courseRows.map((row) => row.id);
+
+      const [scheduleRows, prereqRows, gradingRows, outlineRows] =
+        await Promise.all([
+          sql`
+            SELECT course_id, day, periods
+            FROM course_schedules
+            WHERE course_id = ANY(${courseIds}::text[])
+          ` as unknown as Promise<ScheduleRow[]>,
+          sql`
+            SELECT course_id, prereq_code, prereq_name
+            FROM course_prerequisites
+            WHERE course_id = ANY(${courseIds}::text[])
+          ` as unknown as Promise<PrerequisiteRow[]>,
+          sql`
+            SELECT course_id, label, weight
+            FROM course_gradings
+            WHERE course_id = ANY(${courseIds}::text[])
+          ` as unknown as Promise<GradingRow[]>,
+          sql`
+            SELECT course_id, week, topic
+            FROM course_weekly_outlines
+            WHERE course_id = ANY(${courseIds}::text[])
+          ` as unknown as Promise<WeeklyOutlineRow[]>,
+        ]);
 
       const schedulesByCourse = new Map<string, CourseTimeSlot[]>();
       for (const row of scheduleRows) {
@@ -469,6 +533,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
         return {
           id: row.id,
+          semester:
+            typeof row.semester === 'string' && row.semester.trim()
+              ? row.semester.trim()
+              : semester,
           code: row.code,
           name: row.name,
           credits: toFiniteNumber(row.credits, 0),
@@ -500,7 +568,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
 
       res.status(200).json({
+        semester,
         courses,
+        ...(semesterColumnMissing ? { semesterColumnMissing: true } : {}),
         updatedAt: new Date().toISOString(),
       });
       return;
@@ -508,6 +578,17 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     if (method === 'POST') {
       const parsedBody = parseJsonBody(req.body);
+      const bodySemesterRaw = isRecord(parsedBody) ? parsedBody.semester : undefined;
+      const querySemesterRaw = getQueryParam(req, 'semester');
+      const parsedSemester = parseSemesterValue(
+        bodySemesterRaw !== undefined ? bodySemesterRaw : querySemesterRaw
+      );
+      if (!parsedSemester.valid) {
+        res.status(400).json({ error: '無效的 semester 參數格式。' });
+        return;
+      }
+      const semester = parsedSemester.semester;
+
       const rawList =
         isRecord(parsedBody) && Array.isArray(parsedBody.courses)
           ? parsedBody.courses
@@ -532,79 +613,174 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         courses.push(normalized);
       }
 
+      let useSemesterColumn = true;
       for (const course of courses) {
-        await sql`
-          INSERT INTO courses (
-            id,
-            code,
-            name,
-            credits,
-            division,
-            program_type,
-            grade,
-            department,
-            category,
-            course_type,
-            instructor,
-            instructor_code,
-            class_name,
-            class_code,
-            room,
-            capacity,
-            enrolled,
-            waitlist_count,
-            special_flags,
-            syllabus_objectives,
-            syllabus_textbook,
-            syllabus_evaluation_note
-          )
-          VALUES (
-            ${course.id},
-            ${course.code},
-            ${course.name},
-            ${course.credits},
-            ${course.division},
-            ${course.programType},
-            ${course.grade},
-            ${course.department},
-            ${course.category},
-            ${course.courseType},
-            ${course.instructor},
-            ${course.instructorCode},
-            ${course.className},
-            ${course.classCode},
-            ${course.room},
-            ${course.capacity},
-            ${course.enrolled},
-            ${course.waitlistCount},
-            ${course.specialFlags},
-            ${course.syllabus.objectives},
-            ${course.syllabus.textbook},
-            ${course.syllabus.evaluationNote}
-          )
-          ON CONFLICT (id) DO UPDATE SET
-            code = EXCLUDED.code,
-            name = EXCLUDED.name,
-            credits = EXCLUDED.credits,
-            division = EXCLUDED.division,
-            program_type = EXCLUDED.program_type,
-            grade = EXCLUDED.grade,
-            department = EXCLUDED.department,
-            category = EXCLUDED.category,
-            course_type = EXCLUDED.course_type,
-            instructor = EXCLUDED.instructor,
-            instructor_code = EXCLUDED.instructor_code,
-            class_name = EXCLUDED.class_name,
-            class_code = EXCLUDED.class_code,
-            room = EXCLUDED.room,
-            capacity = EXCLUDED.capacity,
-            enrolled = EXCLUDED.enrolled,
-            waitlist_count = EXCLUDED.waitlist_count,
-            special_flags = EXCLUDED.special_flags,
-            syllabus_objectives = EXCLUDED.syllabus_objectives,
-            syllabus_textbook = EXCLUDED.syllabus_textbook,
-            syllabus_evaluation_note = EXCLUDED.syllabus_evaluation_note
-        `;
+        if (useSemesterColumn) {
+          try {
+            await sql`
+              INSERT INTO courses (
+                id,
+                semester,
+                code,
+                name,
+                credits,
+                division,
+                program_type,
+                grade,
+                department,
+                category,
+                course_type,
+                instructor,
+                instructor_code,
+                class_name,
+                class_code,
+                room,
+                capacity,
+                enrolled,
+                waitlist_count,
+                special_flags,
+                syllabus_objectives,
+                syllabus_textbook,
+                syllabus_evaluation_note
+              )
+              VALUES (
+                ${course.id},
+                ${semester},
+                ${course.code},
+                ${course.name},
+                ${course.credits},
+                ${course.division},
+                ${course.programType},
+                ${course.grade},
+                ${course.department},
+                ${course.category},
+                ${course.courseType},
+                ${course.instructor},
+                ${course.instructorCode},
+                ${course.className},
+                ${course.classCode},
+                ${course.room},
+                ${course.capacity},
+                ${course.enrolled},
+                ${course.waitlistCount},
+                ${course.specialFlags},
+                ${course.syllabus.objectives},
+                ${course.syllabus.textbook},
+                ${course.syllabus.evaluationNote}
+              )
+              ON CONFLICT (id) DO UPDATE SET
+                semester = EXCLUDED.semester,
+                code = EXCLUDED.code,
+                name = EXCLUDED.name,
+                credits = EXCLUDED.credits,
+                division = EXCLUDED.division,
+                program_type = EXCLUDED.program_type,
+                grade = EXCLUDED.grade,
+                department = EXCLUDED.department,
+                category = EXCLUDED.category,
+                course_type = EXCLUDED.course_type,
+                instructor = EXCLUDED.instructor,
+                instructor_code = EXCLUDED.instructor_code,
+                class_name = EXCLUDED.class_name,
+                class_code = EXCLUDED.class_code,
+                room = EXCLUDED.room,
+                capacity = EXCLUDED.capacity,
+                enrolled = EXCLUDED.enrolled,
+                waitlist_count = EXCLUDED.waitlist_count,
+                special_flags = EXCLUDED.special_flags,
+                syllabus_objectives = EXCLUDED.syllabus_objectives,
+                syllabus_textbook = EXCLUDED.syllabus_textbook,
+                syllabus_evaluation_note = EXCLUDED.syllabus_evaluation_note
+            `;
+          } catch (err) {
+            if (!isMissingSemesterColumnError(err)) {
+              throw err;
+            }
+            if (semester !== DEFAULT_SEMESTER) {
+              res.status(409).json({
+                error:
+                  '資料庫 courses 尚未新增 semester 欄位，為保護既有 1151 資料，請先執行 sql/neon_add_semester_and_demo.sql 再寫入其他學期。',
+              });
+              return;
+            }
+            useSemesterColumn = false;
+          }
+        }
+
+        if (!useSemesterColumn) {
+          await sql`
+            INSERT INTO courses (
+              id,
+              code,
+              name,
+              credits,
+              division,
+              program_type,
+              grade,
+              department,
+              category,
+              course_type,
+              instructor,
+              instructor_code,
+              class_name,
+              class_code,
+              room,
+              capacity,
+              enrolled,
+              waitlist_count,
+              special_flags,
+              syllabus_objectives,
+              syllabus_textbook,
+              syllabus_evaluation_note
+            )
+            VALUES (
+              ${course.id},
+              ${course.code},
+              ${course.name},
+              ${course.credits},
+              ${course.division},
+              ${course.programType},
+              ${course.grade},
+              ${course.department},
+              ${course.category},
+              ${course.courseType},
+              ${course.instructor},
+              ${course.instructorCode},
+              ${course.className},
+              ${course.classCode},
+              ${course.room},
+              ${course.capacity},
+              ${course.enrolled},
+              ${course.waitlistCount},
+              ${course.specialFlags},
+              ${course.syllabus.objectives},
+              ${course.syllabus.textbook},
+              ${course.syllabus.evaluationNote}
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              code = EXCLUDED.code,
+              name = EXCLUDED.name,
+              credits = EXCLUDED.credits,
+              division = EXCLUDED.division,
+              program_type = EXCLUDED.program_type,
+              grade = EXCLUDED.grade,
+              department = EXCLUDED.department,
+              category = EXCLUDED.category,
+              course_type = EXCLUDED.course_type,
+              instructor = EXCLUDED.instructor,
+              instructor_code = EXCLUDED.instructor_code,
+              class_name = EXCLUDED.class_name,
+              class_code = EXCLUDED.class_code,
+              room = EXCLUDED.room,
+              capacity = EXCLUDED.capacity,
+              enrolled = EXCLUDED.enrolled,
+              waitlist_count = EXCLUDED.waitlist_count,
+              special_flags = EXCLUDED.special_flags,
+              syllabus_objectives = EXCLUDED.syllabus_objectives,
+              syllabus_textbook = EXCLUDED.syllabus_textbook,
+              syllabus_evaluation_note = EXCLUDED.syllabus_evaluation_note
+          `;
+        }
 
         await Promise.all([
           sql`DELETE FROM course_schedules WHERE course_id = ${course.id}`,
@@ -644,6 +820,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
       res.status(200).json({
         ok: true,
+        semester,
         count: courses.length,
         updatedAt: new Date().toISOString(),
       });
@@ -657,16 +834,50 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         return;
       }
 
-      await Promise.all([
-        sql`DELETE FROM course_schedules WHERE course_id = ${courseId}`,
-        sql`DELETE FROM course_prerequisites WHERE course_id = ${courseId}`,
-        sql`DELETE FROM course_gradings WHERE course_id = ${courseId}`,
-        sql`DELETE FROM course_weekly_outlines WHERE course_id = ${courseId}`,
-      ]);
-      await sql`DELETE FROM courses WHERE id = ${courseId}`;
+      const parsedSemester = parseSemesterValue(getQueryParam(req, 'semester'));
+      if (!parsedSemester.valid) {
+        res.status(400).json({ error: '無效的 semester 參數格式。' });
+        return;
+      }
+      const semester = parsedSemester.semester;
+
+      let deletedRows: Array<{ id: string }> = [];
+      try {
+        deletedRows = (await sql`
+          DELETE FROM courses
+          WHERE id = ${courseId} AND semester = ${semester}
+          RETURNING id
+        `) as unknown as Array<{ id: string }>;
+      } catch (err) {
+        if (!isMissingSemesterColumnError(err)) {
+          throw err;
+        }
+        if (semester !== DEFAULT_SEMESTER) {
+          res.status(409).json({
+            error:
+              '資料庫 courses 尚未新增 semester 欄位，無法針對非 1151 學期執行刪除。',
+          });
+          return;
+        }
+        deletedRows = (await sql`
+          DELETE FROM courses
+          WHERE id = ${courseId}
+          RETURNING id
+        `) as unknown as Array<{ id: string }>;
+      }
+
+      if (deletedRows.length > 0) {
+        await Promise.all([
+          sql`DELETE FROM course_schedules WHERE course_id = ${courseId}`,
+          sql`DELETE FROM course_prerequisites WHERE course_id = ${courseId}`,
+          sql`DELETE FROM course_gradings WHERE course_id = ${courseId}`,
+          sql`DELETE FROM course_weekly_outlines WHERE course_id = ${courseId}`,
+        ]);
+      }
 
       res.status(200).json({
         ok: true,
+        semester,
         deletedId: courseId,
         updatedAt: new Date().toISOString(),
       });

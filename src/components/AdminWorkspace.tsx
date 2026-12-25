@@ -458,13 +458,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <td className="py-3 px-4 text-slate-700">{course.instructor}</td>
                   <td className="py-3 px-4 text-slate-700">
                     <div>{formatScheduleText(course.schedule)}</div>
-                    <div className="text-[11px] text-slate-500">{course.room}</div>
+                    <div className="text-[11px] text-slate-500">{course.room.trim() || '教室未定'}</div>
                   </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold">
                     {course.credits}
                   </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                    {course.enrolled} / {course.capacity}
+                    {course.capacity > 0
+                      ? `${course.enrolled} / ${course.capacity}`
+                      : `${course.enrolled} / 未設定`}
                   </td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">

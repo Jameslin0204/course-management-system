@@ -1115,3 +1115,17 @@ export const INITIAL_COURSES: Course[] = [
 ];
 
 export const INITIAL_SCHEDULED_IDS = ['c-nur301', 'c-nur302'];
+
+export const DEMO_COURSE_ID_PREFIX = 'demo-';
+
+export const DEMO_COURSES: Course[] = INITIAL_COURSES.map((course) => ({
+  ...course,
+  id: course.id.startsWith(DEMO_COURSE_ID_PREFIX)
+    ? course.id
+    : `${DEMO_COURSE_ID_PREFIX}${course.id}`,
+  semester: 'demo',
+}));
+
+export const DEMO_SCHEDULED_IDS: string[] = INITIAL_SCHEDULED_IDS.map((id) =>
+  id.startsWith(DEMO_COURSE_ID_PREFIX) ? id : `${DEMO_COURSE_ID_PREFIX}${id}`
+);

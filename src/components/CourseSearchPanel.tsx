@@ -531,7 +531,7 @@ export const CourseSearchPanel: React.FC<CourseSearchPanelProps> = ({
                   <span className="text-slate-300" aria-hidden="true">
                     ·
                   </span>
-                  <span>{course.room}</span>
+                  <span>{course.room.trim() || '教室未定'}</span>
                 </div>
 
                 {/* 特殊屬性純文字標示（若有） */}
@@ -562,7 +562,13 @@ export const CourseSearchPanel: React.FC<CourseSearchPanelProps> = ({
                       </span>
                     )}
 
-                    {eligibility.quotaStatus === 'full' ? (
+                    {eligibility.quotaStatus === 'unknown' ? (
+                      <span className="tabular-nums font-medium text-slate-500">
+                        {course.enrolled > 0
+                          ? `已選 ${course.enrolled} 名（名額未設定）`
+                          : '名額未設定'}
+                      </span>
+                    ) : eligibility.quotaStatus === 'full' ? (
                       <span className="inline-flex items-center gap-1 font-medium text-amber-700 tabular-nums">
                         <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span>

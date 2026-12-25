@@ -337,7 +337,7 @@ export const WeeklyTimetable: React.FC<WeeklyTimetableProps> = ({
                         {periodLabel}
                       </div>
                       <div className="hidden sm:block text-[10px] opacity-75 truncate">
-                        {block.course.room}
+                        {block.course.room.trim() || '教室未定'}
                       </div>
                       {!elig.isEligible ? (
                         <div className="text-[9px] sm:text-[10px] font-bold text-red-600 leading-tight">

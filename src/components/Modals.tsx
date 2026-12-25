@@ -21,6 +21,7 @@ import {
   checkCourseEligibility,
   DAY_LABELS,
   formatScheduleText,
+  getSemesterLabel,
   PERIOD_TIMES,
   sanitizeText,
 } from '../utils/sanitize';
@@ -110,17 +111,31 @@ export const SyllabusModal: React.FC<SyllabusModalProps> = ({
             <div>
               <span className="text-slate-500 block">教室 / 學分</span>
               <span className="font-semibold text-slate-900 tabular-nums">
-                {course.room} · {course.credits} 學分
+                {course.room.trim() || '教室未定'} · {course.credits} 學分
               </span>
             </div>
-            {course.specialFlags.length > 0 && (
-              <div className="col-span-2 sm:col-span-3 pt-1 border-t border-slate-200">
-                <span className="text-slate-500">課程屬性：</span>
-                <span className="font-semibold text-[#0F294A]">
-                  {course.specialFlags.join(' · ')}
+            <div className="col-span-2 sm:col-span-3 pt-1 border-t border-slate-200 flex flex-wrap gap-x-6 gap-y-1">
+              <span>
+                <span className="text-slate-500">修課人數：</span>
+                <span className="font-semibold text-slate-900 tabular-nums">
+                  {elig.quotaStatus === 'unknown'
+                    ? course.enrolled > 0
+                      ? `已選 ${course.enrolled} 名（名額未設定）`
+                      : '名額未設定'
+                    : elig.quotaStatus === 'full'
+                    ? `已選 ${course.enrolled} / ${course.capacity} 名（名額已滿 · 候補 ${course.waitlistCount} 人）`
+                    : `已選 ${course.enrolled} / ${course.capacity} 名（剩餘 ${elig.remainingSeats} 名）`}
                 </span>
-              </div>
-            )}
+              </span>
+              {course.specialFlags.length > 0 && (
+                <span>
+                  <span className="text-slate-500">課程屬性：</span>
+                  <span className="font-semibold text-[#0F294A]">
+                    {course.specialFlags.join(' · ')}
+                  </span>
+                </span>
+              )}
+            </div>
           </div>
 
           {/* 先修檢核狀態 */}
@@ -886,7 +901,7 @@ export const PrintExportModal: React.FC<PrintExportModalProps> = ({
               匯出課表與簡易列印預覽
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {semester} · {studentProfile.name}（{studentProfile.studentId}）
+              {getSemesterLabel(semester)} · {studentProfile.name}（{studentProfile.studentId}）
             </p>
           </div>
           <button

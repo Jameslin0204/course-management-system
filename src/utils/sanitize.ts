@@ -13,6 +13,34 @@ import {
   SpecialCourseFlag,
 } from '../types/course';
 
+export const DEFAULT_SEMESTER = '1151';
+
+export const SEMESTER_OPTIONS = [
+  { value: '1151', label: '115學年度 第1學期' },
+  { value: '1142', label: '114學年度 第2學期（歷史參考）' },
+  { value: 'demo', label: '示範' },
+] as const;
+
+const LEGACY_SEMESTER_MAP: Record<string, string> = {
+  '115學年度 第1學期': '1151',
+  '114學年度 第2學期（歷史參考）': '1142',
+  示範: 'demo',
+};
+
+export function normalizeSemesterCode(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_SEMESTER;
+  const trimmed = raw.trim();
+  if (!trimmed) return DEFAULT_SEMESTER;
+  const mapped = LEGACY_SEMESTER_MAP[trimmed] ?? trimmed;
+  return /^[a-zA-Z0-9_-]{1,20}$/.test(mapped) ? mapped : DEFAULT_SEMESTER;
+}
+
+export function getSemesterLabel(semester: string): string {
+  const code = normalizeSemesterCode(semester);
+  const found = SEMESTER_OPTIONS.find((opt) => opt.value === code);
+  return found ? found.label : code;
+}
+
 export const DIVISIONS: DivisionType[] = [
   '日間部',
   '進修部日間班',
@@ -192,12 +220,27 @@ export function checkCourseEligibility(
     (req) => !completedSet.has(req.code.toUpperCase())
   );
 
-  const remainingSeats = Math.max(0, course.capacity - course.enrolled);
-  let quotaStatus: 'available' | 'low' | 'full' = 'available';
-  if (remainingSeats === 0) {
-    quotaStatus = 'full';
-  } else if (remainingSeats <= 5) {
-    quotaStatus = 'low';
+  const hasCapacity =
+    typeof course.capacity === 'number' &&
+    Number.isFinite(course.capacity) &&
+    course.capacity > 0;
+
+  let remainingSeats: number | null = null;
+  let quotaStatus: CourseEligibility['quotaStatus'] = 'unknown';
+
+  if (hasCapacity) {
+    const enrolled =
+      typeof course.enrolled === 'number' && Number.isFinite(course.enrolled)
+        ? Math.max(0, course.enrolled)
+        : 0;
+    remainingSeats = Math.max(0, course.capacity - enrolled);
+    if (remainingSeats === 0) {
+      quotaStatus = 'full';
+    } else if (remainingSeats <= 5) {
+      quotaStatus = 'low';
+    } else {
+      quotaStatus = 'available';
+    }
   }
 
   return {
