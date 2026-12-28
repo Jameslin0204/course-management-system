@@ -134,12 +134,20 @@ export function deriveCourseTypeFromCategory(category: CourseCategory): CourseTy
  */
 export function sanitizeText(input: string): string {
   if (!input) return '';
-  return input
+
+  let sanitized = input
     .replace(/[\u0000-\u001F\u007F]/g, ' ')
-    .replace(/[<>]/g, '')
-    .replace(/(?:javascript|data|vbscript):/gi, '')
-    .replace(/on\w+\s*=/gi, '')
-    .trim();
+    .replace(/[<>]/g, '');
+
+  let previous: string;
+  do {
+    previous = sanitized;
+    sanitized = sanitized
+      .replace(/(?:javascript|data|vbscript):/gi, '')
+      .replace(/on\w+\s*=/gi, '');
+  } while (sanitized !== previous);
+
+  return sanitized.trim();
 }
 
 export function formatPeriodRange(periods: number[]): string {
