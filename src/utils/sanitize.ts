@@ -136,7 +136,7 @@ export function sanitizeText(input: string): string {
   if (!input) return '';
   return input
     .replace(/[\u0000-\u001F\u007F]/g, ' ')
-    .replace(/<[^>]*>/g, '')
+    .replace(/[<>]/g, '')
     .replace(/(?:javascript|data|vbscript):/gi, '')
     .replace(/on\w+\s*=/gi, '')
     .trim();
