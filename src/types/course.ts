@@ -69,6 +69,7 @@ export interface CourseSyllabus {
 
 export interface Course {
   id: string;
+  semester?: string;
   code: string;
   name: string;
   credits: number;
@@ -134,8 +135,8 @@ export interface ScheduleConflict {
 export interface CourseEligibility {
   isEligible: boolean;
   missingPrereqs: PrerequisiteRef[];
-  remainingSeats: number;
-  quotaStatus: 'available' | 'low' | 'full';
+  remainingSeats: number | null;
+  quotaStatus: 'available' | 'low' | 'full' | 'unknown';
 }
 
 export interface CsvRowError {

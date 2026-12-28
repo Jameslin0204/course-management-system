@@ -1,5 +1,6 @@
 import { INITIAL_COURSES } from '../data/mockData';
 import type { Course } from '../types/course';
+import { DEFAULT_SEMESTER, normalizeSemesterCode } from '../utils/sanitize';
 import {
   type CoursePlanPayload,
   isTransientNetworkError,
@@ -11,9 +12,24 @@ export type { CoursePlanPayload };
 export const COURSES_API_PATH = '/api/courses';
 
 export type LoadCoursePlanResult =
-  | { status: 'ok'; courses: Course[]; updatedAt: string }
-  | { status: 'empty' }
-  | { status: 'error'; message: string; isTransient: boolean };
+  | {
+      status: 'ok';
+      semester: string;
+      courses: Course[];
+      updatedAt: string;
+      semesterColumnMissing?: boolean;
+    }
+  | {
+      status: 'empty';
+      semester: string;
+      semesterColumnMissing?: boolean;
+    }
+  | {
+      status: 'error';
+      semester: string;
+      message: string;
+      isTransient: boolean;
+    };
 
 export type SaveCoursesResult =
   | { ok: true; count: number; updatedAt: string }
@@ -33,11 +49,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-let inflightLoadPromise: Promise<LoadCoursePlanResult> | null = null;
+const inflightLoadPromises = new Map<string, Promise<LoadCoursePlanResult>>();
 
-async function runSingleLoadAttempt(): Promise<LoadCoursePlanResult> {
+async function runSingleLoadAttempt(
+  semester: string
+): Promise<LoadCoursePlanResult> {
+  const url = `${COURSES_API_PATH}?semester=${encodeURIComponent(semester)}`;
   try {
-    const response = await fetch(COURSES_API_PATH, {
+    const response = await fetch(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       cache: 'no-store',
@@ -49,6 +68,7 @@ async function runSingleLoadAttempt(): Promise<LoadCoursePlanResult> {
     if (!isJson) {
       return {
         status: 'error',
+        semester,
         message:
           response.status === 404
             ? '找不到 /api/courses 後端端點，暫以本機快取或預設資料顯示。'
@@ -66,6 +86,7 @@ async function runSingleLoadAttempt(): Promise<LoadCoursePlanResult> {
           : `HTTP ${response.status}`;
       return {
         status: 'error',
+        semester,
         message: `讀取課程 API 失敗：${serverMsg}`,
         isTransient: response.status >= 502 && response.status <= 504,
       };
@@ -74,17 +95,24 @@ async function runSingleLoadAttempt(): Promise<LoadCoursePlanResult> {
     if (!isRecord(body) || !Array.isArray(body.courses)) {
       return {
         status: 'error',
+        semester,
         message: '課程 API 回傳格式不正確，已暫時保留目前畫面資料。',
         isTransient: false,
       };
     }
 
+    const semesterColumnMissing = Boolean(body.semesterColumnMissing);
+
     if (body.courses.length === 0) {
-      return { status: 'empty' };
+      return {
+        status: 'empty',
+        semester,
+        semesterColumnMissing,
+      };
     }
 
     const normalized = normalizeCoursePlanPayload({
-      semester: '115學年度 第1學期',
+      semester,
       courses: body.courses,
       scheduledIds: [],
     });
@@ -92,6 +120,7 @@ async function runSingleLoadAttempt(): Promise<LoadCoursePlanResult> {
     if (!normalized || normalized.courses.length === 0) {
       return {
         status: 'error',
+        semester,
         message: '課程 API 回傳的課程欄位格式異常，已暫時保留目前畫面資料。',
         isTransient: false,
       };
@@ -99,24 +128,32 @@ async function runSingleLoadAttempt(): Promise<LoadCoursePlanResult> {
 
     return {
       status: 'ok',
-      courses: normalized.courses,
+      semester,
+      courses: normalized.courses.map((c) => ({
+        ...c,
+        semester: c.semester ?? semester,
+      })),
       updatedAt:
         typeof body.updatedAt === 'string'
           ? body.updatedAt
           : new Date().toISOString(),
+      semesterColumnMissing,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : '未知網路錯誤';
     return {
       status: 'error',
+      semester,
       message: `無法連線至 /api/courses：${message}`,
       isTransient: isTransientNetworkError(err),
     };
   }
 }
 
-async function executeLoadCoursePlan(): Promise<LoadCoursePlanResult> {
-  const firstAttempt = await runSingleLoadAttempt();
+async function executeLoadCoursePlan(
+  semester: string
+): Promise<LoadCoursePlanResult> {
+  const firstAttempt = await runSingleLoadAttempt(semester);
   if (
     firstAttempt.status === 'error' &&
     firstAttempt.isTransient &&
@@ -124,39 +161,52 @@ async function executeLoadCoursePlan(): Promise<LoadCoursePlanResult> {
   ) {
     // 避開首秒連發，僅延遲重試一次
     await sleep(DELAYED_RETRY_MS);
-    return runSingleLoadAttempt();
+    return runSingleLoadAttempt(semester);
   }
   return firstAttempt;
 }
 
-export async function loadCoursePlan(): Promise<LoadCoursePlanResult> {
-  if (inflightLoadPromise) {
-    return inflightLoadPromise;
+export async function loadCoursePlan(
+  semester: string = DEFAULT_SEMESTER
+): Promise<LoadCoursePlanResult> {
+  const code = normalizeSemesterCode(semester);
+  const existing = inflightLoadPromises.get(code);
+  if (existing) {
+    return existing;
   }
 
-  inflightLoadPromise = executeLoadCoursePlan().finally(() => {
-    inflightLoadPromise = null;
+  const promise = executeLoadCoursePlan(code).finally(() => {
+    inflightLoadPromises.delete(code);
   });
+  inflightLoadPromises.set(code, promise);
 
-  return inflightLoadPromise;
+  return promise;
 }
 
 export async function upsertCoursesToApi(
-  courses: Course[]
+  courses: Course[],
+  semester: string = DEFAULT_SEMESTER
 ): Promise<SaveCoursesResult> {
+  const code = normalizeSemesterCode(semester);
   if (courses.length === 0) {
     return { ok: true, count: 0, updatedAt: new Date().toISOString() };
   }
 
   try {
-    const response = await fetch(COURSES_API_PATH, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ courses }),
-    });
+    const response = await fetch(
+      `${COURSES_API_PATH}?semester=${encodeURIComponent(code)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          semester: code,
+          courses: courses.map((c) => ({ ...c, semester: code })),
+        }),
+      }
+    );
 
     const contentType = response.headers.get('content-type') ?? '';
     const isJson = contentType.includes('application/json');
@@ -196,11 +246,13 @@ export async function upsertCoursesToApi(
 }
 
 export async function deleteCourseFromApi(
-  courseId: string
+  courseId: string,
+  semester: string = DEFAULT_SEMESTER
 ): Promise<SaveCoursesResult> {
+  const code = normalizeSemesterCode(semester);
   try {
     const response = await fetch(
-      `${COURSES_API_PATH}?id=${encodeURIComponent(courseId)}`,
+      `${COURSES_API_PATH}?id=${encodeURIComponent(courseId)}&semester=${encodeURIComponent(code)}`,
       {
         method: 'DELETE',
         headers: { Accept: 'application/json' },
@@ -242,7 +294,8 @@ export async function deleteCourseFromApi(
 }
 
 export async function seedCoursesFromInitial(
-  initialCourses: Course[] = INITIAL_COURSES
+  initialCourses: Course[] = INITIAL_COURSES,
+  semester: string = DEFAULT_SEMESTER
 ): Promise<SaveCoursesResult> {
-  return upsertCoursesToApi(initialCourses);
+  return upsertCoursesToApi(initialCourses, semester);
 }

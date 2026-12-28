@@ -1,14 +1,22 @@
 import type { Course, CourseTimeSlot } from '../types/course';
 import {
   COURSE_TYPES,
+  DEFAULT_SEMESTER,
   deriveCategoryFromCourseType,
   DIVISIONS,
   GRADES,
+  normalizeSemesterCode,
   PROGRAM_TYPES,
   SPECIAL_COURSE_FLAGS,
 } from '../utils/sanitize';
 
-const CACHE_STORAGE_KEY = 'ntunhs_course_plan_cache_v1';
+const CACHE_STORAGE_KEY_PREFIX = 'ntunhs_course_plan_cache_v2_';
+const LEGACY_CACHE_STORAGE_KEY = 'ntunhs_course_plan_cache_v1';
+const LAST_SEMESTER_KEY = 'ntunhs_selected_semester_v1';
+
+function getSemesterCacheKey(semester: string): string {
+  return `${CACHE_STORAGE_KEY_PREFIX}${normalizeSemesterCode(semester)}`;
+}
 
 export interface CoursePlanPayload {
   semester: string;
@@ -142,6 +150,10 @@ function normalizeCourse(value: unknown): Course | null {
 
   return {
     id: value.id,
+    semester:
+      typeof value.semester === 'string' && value.semester.trim()
+        ? normalizeSemesterCode(value.semester)
+        : undefined,
     code: value.code,
     name: value.name,
     credits: value.credits,
@@ -199,16 +211,17 @@ export function normalizeCoursePlanPayload(raw: unknown): CoursePlanPayload | nu
     return null;
   }
 
+  const semester = normalizeSemesterCode(raw.semester);
   const validCourseIdSet = new Set(courses.map((c) => c.id));
   const scheduledIds = raw.scheduledIds.filter(
-    (id): id is string => typeof id === 'string' && validCourseIdSet.has(id)
+    (id): id is string =>
+      typeof id === 'string' &&
+      validCourseIdSet.has(id) &&
+      (semester === 'demo' || !id.startsWith('demo-'))
   );
 
   return {
-    semester:
-      typeof raw.semester === 'string' && raw.semester.trim()
-        ? raw.semester
-        : '115學年度 第1學期',
+    semester,
     courses,
     scheduledIds,
     showWeekend: typeof raw.showWeekend === 'boolean' ? raw.showWeekend : false,
@@ -217,18 +230,71 @@ export function normalizeCoursePlanPayload(raw: unknown): CoursePlanPayload | nu
   };
 }
 
-export function readCachedCoursePlan(): CachedCoursePlanSnapshot | null {
+export function readSelectedSemester(): string {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return DEFAULT_SEMESTER;
+    }
+    const stored = window.localStorage.getItem(LAST_SEMESTER_KEY);
+    if (stored) {
+      return normalizeSemesterCode(stored);
+    }
+    const legacyRaw = window.localStorage.getItem(LEGACY_CACHE_STORAGE_KEY);
+    if (legacyRaw) {
+      const parsed: unknown = JSON.parse(legacyRaw);
+      if (isRecord(parsed) && isRecord(parsed.payload)) {
+        return normalizeSemesterCode(parsed.payload.semester);
+      }
+    }
+    return DEFAULT_SEMESTER;
+  } catch {
+    return DEFAULT_SEMESTER;
+  }
+}
+
+export function writeSelectedSemester(semester: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(LAST_SEMESTER_KEY, normalizeSemesterCode(semester));
+  } catch {
+    // 忽略無痕模式或容量例外
+  }
+}
+
+export function readCachedCoursePlan(
+  semester: string = DEFAULT_SEMESTER
+): CachedCoursePlanSnapshot | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
       return null;
     }
-    const raw = window.localStorage.getItem(CACHE_STORAGE_KEY);
+    const code = normalizeSemesterCode(semester);
+    const key = getSemesterCacheKey(code);
+    let raw = window.localStorage.getItem(key);
+
+    // 若尚未寫入 v2 快取，僅在 1151 學期相容讀取舊版單一快取（並排除 demo- 課程）
+    if (!raw && code === DEFAULT_SEMESTER) {
+      const legacyRaw = window.localStorage.getItem(LEGACY_CACHE_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyParsed: unknown = JSON.parse(legacyRaw);
+        if (isRecord(legacyParsed) && isRecord(legacyParsed.payload)) {
+          const legacySem = normalizeSemesterCode(legacyParsed.payload.semester);
+          if (legacySem === code) {
+            raw = legacyRaw;
+          }
+        }
+      }
+    }
+
     if (!raw) return null;
 
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return null;
 
-    const payload = normalizeCoursePlanPayload(parsed.payload);
+    const payload = normalizeCoursePlanPayload({
+      ...(isRecord(parsed.payload) ? parsed.payload : {}),
+      semester: code,
+    });
     if (!payload) return null;
 
     return {
@@ -252,12 +318,24 @@ export function writeCachedCoursePlan(
     if (typeof window === 'undefined' || !window.localStorage) {
       return false;
     }
+    const semester = normalizeSemesterCode(payload.semester);
     const snapshot: CachedCoursePlanSnapshot = {
-      payload,
+      payload: {
+        ...payload,
+        semester,
+        scheduledIds:
+          semester === 'demo'
+            ? payload.scheduledIds
+            : payload.scheduledIds.filter((id) => !id.startsWith('demo-')),
+      },
       updatedAt,
       cachedAt: new Date().toISOString(),
     };
-    window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+    window.localStorage.setItem(
+      getSemesterCacheKey(semester),
+      JSON.stringify(snapshot)
+    );
+    window.localStorage.setItem(LAST_SEMESTER_KEY, semester);
     return true;
   } catch {
     return false;
