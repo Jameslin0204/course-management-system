@@ -14,7 +14,7 @@ import {
   GRADES,
   PROGRAM_TYPES,
   SPECIAL_COURSE_FLAGS,
-} from '../src/utils/sanitize.js';
+} from '../src/utils/sanitize';
 
 interface ApiRequest {
   method?: string;
